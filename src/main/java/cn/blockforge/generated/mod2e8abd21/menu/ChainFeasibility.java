@@ -69,7 +69,7 @@ final class ChainFeasibility {
     private int totalNodes;
     private int steps;
     private boolean madeIntermediate;
-    private boolean exhausted;
+    private boolean candidateExhausted;
 
     ChainFeasibility(StoragePool pool, Map<Item, List<RecipeFacts>> byResult,
                      int maxDepth, int maxSteps, int perCandidateBudget, int totalBudget) {
@@ -89,9 +89,10 @@ final class ChainFeasibility {
         if (quicklyImpossible(recipe)) {
             return Verdict.IMPOSSIBLE;
         }
-        if (this.exhausted) {
+        if (this.totalNodes >= this.totalBudget) {
             return Verdict.UNKNOWN;
         }
+        this.candidateExhausted = false;
         this.nodes = 0;
         this.steps = 0;
         this.madeIntermediate = false;
@@ -104,7 +105,7 @@ final class ChainFeasibility {
         boolean intermediate = this.madeIntermediate;
         rollbackAll();
         this.active.clear();
-        if (this.exhausted) {
+        if (this.candidateExhausted) {
             return Verdict.UNKNOWN;
         }
         // 链式项的定义就是「直接材料不齐、要靠补做中间材料」：一次补做都没有，
@@ -176,13 +177,15 @@ final class ChainFeasibility {
      * 逻辑与 {@code SmartWorkbenchMenu#planRecipe} 对应，只是账本换成「物品 → 数量」。
      */
     private boolean planRecipe(RecipeFacts recipe, int depth) {
-        if (this.exhausted) {
+        if (this.candidateExhausted) {
             return false;
         }
-        if (++this.nodes > this.perCandidateBudget || ++this.totalNodes > this.totalBudget) {
-            this.exhausted = true;
+        if (this.nodes >= this.perCandidateBudget || this.totalNodes >= this.totalBudget) {
+            this.candidateExhausted = true;
             return false;
         }
+        this.nodes++;
+        this.totalNodes++;
         if (depth > this.maxDepth || this.steps >= this.maxSteps || !recipe.plain) {
             return false;
         }
@@ -235,7 +238,7 @@ final class ChainFeasibility {
                 continue;
             }
             for (RecipeFacts dependency : this.byResult.getOrDefault(preview.getItem(), List.of())) {
-                if (this.exhausted) {
+                if (this.candidateExhausted) {
                     return false;
                 }
                 ResourceLocation id = dependency.id;

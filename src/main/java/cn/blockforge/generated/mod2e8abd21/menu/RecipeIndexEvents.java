@@ -28,7 +28,9 @@ public final class RecipeIndexEvents {
 
     @SubscribeEvent
     public static void onTagsUpdated(TagsUpdatedEvent event) {
-        RecipeIndexCache.onDataPacksUpdated();
+        if (event.getUpdateCause() == TagsUpdatedEvent.UpdateCause.SERVER_DATA_LOAD) {
+            RecipeIndexCache.onDataPacksUpdated();
+        }
     }
 
     @SubscribeEvent

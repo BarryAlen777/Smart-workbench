@@ -243,14 +243,14 @@ public final class CraftableListView {
      */
     private static void emitOptions(List<Cell> cells, CraftableEntry entry, String groupKey,
                                     int groupSize, int pinnedExtra, boolean skipFirst) {
-        List<CraftableEntry.Option> options = entry.options();
-        int count = options.size();
+        int count = entry.optionCount();
         if (count <= 1) {
             if (!skipFirst) {
                 cells.add(new Cell(entry, groupKey, false, groupSize, pinnedExtra, 1, 1));
             }
             return;
         }
+        List<CraftableEntry.Option> options = entry.options();
         for (int index = 0; index < count; index++) {
             if (skipFirst && index == 0) {
                 continue;

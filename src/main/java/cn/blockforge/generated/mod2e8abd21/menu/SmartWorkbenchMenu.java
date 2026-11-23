@@ -326,16 +326,22 @@ public class SmartWorkbenchMenu extends CraftingMenu {
     private boolean clientStorageTraceDirty;
     /** 客户端显示用：绑定的输出容器数量。 */
     private int clientOutputCount;
-    /** 上次扫描时的库存指纹（含配方版本、输出容器数）。没变就跳过重算，省下大整合包里每秒几千次配方匹配。 */
+    private record ListSettings(int max, boolean showChain, int verifyBudget, int maxDepth, int maxSteps) {
+        private static ListSettings read() {
+            boolean showChain = ModConfig.showChainCraftables();
+            int verifyBudget = showChain ? ModConfig.chainVerifyBudget() : 0;
+            return new ListSettings(ModConfig.maxListSize(), showChain, verifyBudget,
+                    verifyBudget > 0 ? ModConfig.recursiveMaxDepth() : 0,
+                    verifyBudget > 0 ? ModConfig.recursiveMaxSteps() : 0);
+        }
+    }
+
+    /** 上次扫描时的库存与快照指纹。库存、配方版本和设置都没变才跳过同步。 */
     private long craftableFingerprint;
-    private boolean hasCraftableFingerprint;
-    /**
-     * 可合成列表的“轻量”指纹：种类 + 每格最多 9 个 + 配方索引版本。
-     * 和它一样时直接复用上一份列表，只把新的库存快照发给客户端，
-     * 避免漏斗/农场导致数量抖动时每秒重扫全部配方。
-     */
+    /** 按种类聚合的库存指纹，不受材料搬箱影响。 */
     private long craftableListFingerprint;
-    private boolean hasCraftableListFingerprint;
+    private long craftableListRecipeVersion;
+    private ListSettings craftableListSettings;
     /** 分块收列表用的缓冲：最后一块到了才整体换上，界面不会显示到一半的半截列表。 */
     private final List<CraftableEntry> clientCraftableBuffer = new ArrayList<>();
     private String storageInputSignature = "";
@@ -1850,27 +1856,23 @@ public class SmartWorkbenchMenu extends CraftingMenu {
         // 「接入存储在最前、玩家背包和合成格垫后」，从同一份池子里截前 storages.size() 路即可。
         StoragePool.ClientSnapshot snapshot = pool.mergeForClientSnapshotPrefix(
                 storages.size(), STORAGE_SNAPSHOT_LIMIT);
-        List<ItemStack> storageSnapshot = snapshot.stacks();
         // 数据包重载会换掉配方索引，先让全局缓存把世代刷新，再和库存一起算指纹
         List<RecipeFacts> recipes = RecipeIndexCache.plain(this.level, indexOpener());
-        long fingerprint = craftableFingerprint(pool, storageSnapshot, storages.size(), getOutputCount());
-        if (this.hasCraftableFingerprint && fingerprint == this.craftableFingerprint) {
-            // 库存、配方、输出容器都没变：列表和客户端手上那份一模一样，不用重算也不用重发
+        ListSettings settings = ListSettings.read();
+        int max = settings.max();
+        long recipeVersion = RecipeIndexCache.version();
+        boolean sameRecipeVersion = this.craftableListSettings != null && recipeVersion == this.craftableListRecipeVersion;
+        boolean sameListInputs = sameRecipeVersion && settings.equals(this.craftableListSettings);
+        long fingerprint = craftableFingerprint(pool, snapshot, storages.size(), getOutputCount());
+        if (sameListInputs && fingerprint == this.craftableFingerprint) {
+            // 库存、配方、设置和容器计数都没变：不重算也不重发。
             return;
         }
-        this.craftableFingerprint = fingerprint;
-        this.hasCraftableFingerprint = true;
 
-        // 列表结果只取决于「有哪些种类、每种够不够做一次」和配方索引版本，
-        // 大数量抖动（漏斗抽走几块、农场塞进几根）不影响列表，直接复用上一份。
-        // 这份指纹还<b>与东西摆在哪个箱子无关</b>（审查报告优化第 4 条）：
-        // 把同一批材料在箱子之间搬来搬去、总量不变，也不再触发整张表重发。
-        long listPrint = pool.listFingerprint();
-        listPrint = listPrint * 31L + RecipeIndexCache.version();
-        listPrint = listPrint * 31L + ModConfig.maxListSize();
-        boolean reuseList = this.hasCraftableListFingerprint && listPrint == this.craftableListFingerprint;
-        this.craftableListFingerprint = listPrint;
-        this.hasCraftableListFingerprint = true;
+        // 把材料搬到另一个箱子不影响列表。启用链式数量复核时必须保留真实总量，
+        // 否则像 30 块铁锭变成 31 块，两次都会被截到 9，列表就不会补上刚够材料的铁砧。
+        long listPrint = pool.listFingerprint(settings.verifyBudget() > 0);
+        boolean reuseList = sameListInputs && listPrint == this.craftableListFingerprint;
 
         List<CraftableEntry> next;
         if (reuseList) {
@@ -1879,7 +1881,6 @@ public class SmartWorkbenchMenu extends CraftingMenu {
             next = new ArrayList<>();
             if (!pool.isEmpty()) {
                 // 上限只用来兜住极端整合包；正常情况下直接项和链式项都会尽量列全。
-                int max = ModConfig.maxListSize();
                 Set<ResourceLocation> directIds = new HashSet<>();
                 // 直接项做出来的是什么，也要喂给链式闭包：像「钻石块 -> 9 钻石 -> 钻石剑」，
                 // 中间那步本身是直接项，产物不进可达集合的话，后续链子就断了。
@@ -1900,24 +1901,48 @@ public class SmartWorkbenchMenu extends CraftingMenu {
                     directOutputs.add(facts.resultItem);
                 }
                 next.sort(Comparator.comparing(entry -> entry.result().getItem().getDescriptionId()));
-                next.addAll(collectChainEntries(pool, directIds, directOutputs, max - next.size()));
+                next.addAll(collectChainEntries(pool, directIds, directOutputs, max - next.size(), settings));
                 next = dedupeByResult(next);
             }
         }
-        this.craftables = next;
+        // 数量变化可能需要重跑链式复核，但若条目没变，客户端不必收整张表并重排。
+        boolean sameList = reuseList || (sameRecipeVersion && sameCraftableList(this.craftables, next));
+        if (!sameList) {
+            this.craftables = next;
+        }
         if (this.player instanceof ServerPlayer serverPlayer) {
-            if (reuseList) {
+            if (sameList) {
                 // 只是数量在动、列表内容一模一样：发一份轻量快照包就够
                 // （REI 的库存视图和两个计数照常刷新），整张表不再重发——
                 // 大整合包里这一下原本每秒要编解码几千条对象、客户端还要跟着重排视图。
                 ModNetwork.sendToPlayer(serverPlayer, new S2CStorageSnapshotPacket(
-                        this.benchPos, storageSnapshot, storages.size(), getOutputCount(),
+                        this.benchPos, snapshot.stacks(), storages.size(), getOutputCount(),
                         snapshot.truncated()));
             } else {
-                sendCraftableList(serverPlayer, next, storageSnapshot, storages.size(), getOutputCount(),
+                sendCraftableList(serverPlayer, next, snapshot.stacks(), storages.size(), getOutputCount(),
                         snapshot.truncated());
             }
         }
+        this.craftableFingerprint = fingerprint;
+        this.craftableListFingerprint = listPrint;
+        this.craftableListRecipeVersion = recipeVersion;
+        this.craftableListSettings = settings;
+    }
+
+    private static boolean sameCraftableList(List<CraftableEntry> previous, List<CraftableEntry> next) {
+        if (previous.size() != next.size()) {
+            return false;
+        }
+        for (int i = 0; i < next.size(); i++) {
+            CraftableEntry before = previous.get(i);
+            CraftableEntry after = next.get(i);
+            if (!before.recipeId().equals(after.recipeId()) || before.chain() != after.chain()
+                    || !before.alternatives().equals(after.alternatives())
+                    || !ItemStack.matches(before.result(), after.result())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -1940,8 +1965,8 @@ public class SmartWorkbenchMenu extends CraftingMenu {
      * 数量复核额外受配置的总预算约束。
      */
     private List<CraftableEntry> collectChainEntries(StoragePool pool, Set<ResourceLocation> directIds,
-                                                     Set<Item> directOutputs, int budget) {
-        if (budget <= 0 || !ModConfig.showChainCraftables() || pool.isEmpty()) {
+                                                     Set<Item> directOutputs, int budget, ListSettings settings) {
+        if (budget <= 0 || !settings.showChain() || pool.isEmpty()) {
             return List.of();
         }
         Map<Item, List<RecipeFacts>> using = RecipeIndexCache.usingItem(this.level, indexOpener());
@@ -1969,7 +1994,7 @@ public class SmartWorkbenchMenu extends CraftingMenu {
             return List.of();
         }
         // 数量级复核（见 createChainChecker 的说明）。预算 0 表示不做复核，退回旧行为。
-        ChainFeasibility checker = createChainChecker(pool);
+        ChainFeasibility checker = createChainChecker(pool, settings);
         List<CraftableEntry> out = new ArrayList<>(chainResults.size());
         for (Map.Entry<ResourceLocation, RecipeFacts> entry : chainResults.entrySet()) {
             RecipeFacts facts = entry.getValue();
@@ -2023,30 +2048,30 @@ public class SmartWorkbenchMenu extends CraftingMenu {
      * 免得一个又深又绕的候选把整轮预算吃光；预算用尽后停止复核、保留剩余项
      * （宁可多留一项也不误删）。配置里把 chainVerifyBudget 填 0 则完全关闭复核。
      */
-    private ChainFeasibility createChainChecker(StoragePool pool) {
-        int totalBudget = ModConfig.chainVerifyBudget();
+    private ChainFeasibility createChainChecker(StoragePool pool, ListSettings settings) {
+        int totalBudget = settings.verifyBudget();
         if (totalBudget <= 0) {
             return null;
         }
         int perCandidate = Math.max(2_000, Math.min(totalBudget, 20_000));
         // 账本直接从 StoragePool 聚合（方案三：不再每轮复核前整仓 snapshotStacks 深拷贝）
         return new ChainFeasibility(pool, RecipeIndexCache.byResult(this.level, indexOpener()),
-                ModConfig.recursiveMaxDepth(), ModConfig.recursiveMaxSteps(),
-                perCandidate, totalBudget);
+                settings.maxDepth(), settings.maxSteps(), perCandidate, totalBudget);
     }
 
     /**
-     * 把「库存 + 存储快照 + 输出容器 + 配方版本」揉成一个 64 位指纹。
-     * 指纹一样就说明列表不会变，不必再花几十毫秒重扫配方，也不用重发包。
+     * 把库存、存储快照和容器计数汇成指纹；配方版本和设置由调用方单独比较。
      */
-    private long craftableFingerprint(StoragePool pool, List<ItemStack> snapshot, int storageCount, int outputCount) {
+    private long craftableFingerprint(StoragePool pool, StoragePool.ClientSnapshot snapshot,
+                                      int storageCount, int outputCount) {
         long hash = pool.fingerprint();
-        hash = hash * 31L + RecipeIndexCache.version();
         hash = hash * 31L + storageCount;
         hash = hash * 31L + outputCount;
-        for (ItemStack stack : snapshot) {
-            hash = hash * 31L + stack.getItem().getDescriptionId().hashCode();
+        hash = hash * 31L + (snapshot.truncated() ? 1L : 0L);
+        for (ItemStack stack : snapshot.stacks()) {
+            hash = hash * 31L + Item.getId(stack.getItem());
             hash = hash * 31L + stack.getCount();
+            hash = hash * 31L + Objects.hashCode(stack.getTag());
         }
         return hash;
     }

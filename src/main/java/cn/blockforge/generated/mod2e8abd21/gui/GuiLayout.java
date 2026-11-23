@@ -10,15 +10,15 @@ public final class GuiLayout {
     private GuiLayout() {}
 
     /** 贴图像素尺寸。blit 必须把这两个数传进去：7 参数的 blit 会按 256x256 解释贴图，
-     *  那样纵向会被拉伸 256/189 倍、右边被裁掉，界面看起来就是「格子全错位」。 */
-    public static final int TEXTURE_WIDTH = 292;
-    public static final int TEXTURE_HEIGHT = 189;
+     * 那样会按错误的比例采样，造成画面被裁切、格子错位。 */
+    public static final int TEXTURE_WIDTH = 310;
+    public static final int TEXTURE_HEIGHT = 205;
 
     /* 左侧主面板 */
     public static final int MAIN_X = 0;
     public static final int MAIN_Y = 0;
     public static final int MAIN_WIDTH = 176;
-    public static final int MAIN_HEIGHT = 189;
+    public static final int MAIN_HEIGHT = 205;
 
     /* 3x3 合成格（GRID_ITEM_X/Y 就是 Slot 坐标） */
     public static final int GRID_ITEM_X = 28;
@@ -40,14 +40,14 @@ public final class GuiLayout {
 
     /* 玩家背包 3x9 */
     public static final int INV_ITEM_X = 6;
-    public static final int INV_ITEM_Y = 100;
+    public static final int INV_ITEM_Y = 121;
     public static final int INV_PITCH = 18;
     public static final int INV_COLS = 9;
     public static final int INV_ROWS = 3;
 
     /* 快捷栏 */
     public static final int HOTBAR_ITEM_X = 6;
-    public static final int HOTBAR_ITEM_Y = 159;
+    public static final int HOTBAR_ITEM_Y = 180;
     public static final int HOTBAR_PITCH = 18;
     public static final int HOTBAR_COLS = 9;
 
@@ -55,70 +55,87 @@ public final class GuiLayout {
     public static final int LABEL_TITLE_X = 30;
     public static final int LABEL_TITLE_Y = 5;
     public static final int LABEL_INVENTORY_X = 6;
-    public static final int LABEL_INVENTORY_Y = 88;
+    public static final int LABEL_INVENTORY_Y = 111;
 
     /* 右侧面板 */
     public static final int PANEL_X = 178;
-    public static final int PANEL_Y = 12;
-    public static final int PANEL_WIDTH = 108;
-    public static final int PANEL_HEIGHT = 174;
+    public static final int PANEL_Y = 0;
+    public static final int PANEL_WIDTH = 130;
+    public static final int PANEL_HEIGHT = 205;
 
-    /* 可合成列表 5x5（宽松版：从 y=49 起，上面留给上排分类键行） */
+    /* 可合成列表（格子外框尺寸与相邻格的步进分别定义） */
     public static final int LIST_ITEM_X = 182;
-    public static final int LIST_ITEM_Y = 49;
-    public static final int LIST_PITCH = 18;
+    public static final int LIST_ITEM_Y = 41;
+    public static final int LIST_FRAME_SIZE = 20;
+    public static final int LIST_PITCH_X = 24;
+    public static final int LIST_PITCH_Y = 23;
     public static final int LIST_COLS = 5;
-    public static final int LIST_ROWS = 5;
+    public static final int LIST_ROWS = 6;
 
-    /* 列表标题（搜索框左边的「可合成」，与新的分类键行不冲突，保留） */
+    /* 小图标可合成列表 */
+    public static final int LIST_COMPACT_ITEM_X = 182;
+    public static final int LIST_COMPACT_ITEM_Y = 39;
+    public static final int LIST_COMPACT_FRAME_SIZE = 18;
+    public static final int LIST_COMPACT_PITCH_X = 20;
+    public static final int LIST_COMPACT_PITCH_Y = 20;
+    public static final int LIST_COMPACT_COLS = 6;
+    public static final int LIST_COMPACT_ROWS = 7;
+
+    /* 搜索框左边的「可合成」标题 */
     public static final int LIST_TITLE_X = 197;
-    public static final int LIST_TITLE_Y = 16;
+    public static final int LIST_TITLE_Y = 5;
 
-    /* 上排分类键（frame_x/frame_y 是外框左上角，图标画在 +1） */
-    public static final int TABS_TOP_FRAME_X = 181;
-    public static final int TABS_TOP_FRAME_Y = 28;
-    public static final int TABS_TOP_PITCH = 24;
+    /* 上排分类键（与合成格顶边对齐） */
+    public static final int TABS_TOP_FRAME_X = 183;
+    public static final int TABS_TOP_FRAME_Y = 16;
+    public static final int TABS_TOP_PITCH = 34;
     public static final int TABS_TOP_COUNT = 4;
 
-    /* 下排分类键（单独一行，首尾贴边、中间均分，和功能按钮分两行排） */
-    public static final int TABS_BOTTOM_FRAME_X = 181;
-    public static final int TABS_BOTTOM_FRAME_Y = 141;
-    public static final int TABS_BOTTOM_PITCH = 24;
+    /* 下排分类键 */
+    public static final int TABS_BOTTOM_FRAME_X = 183;
+    public static final int TABS_BOTTOM_FRAME_Y = 180;
+    public static final int TABS_BOTTOM_PITCH = 34;
     public static final int TABS_BOTTOM_COUNT = 4;
 
     /* 搜索框 */
     public static final int SEARCH_X = 213;
-    public static final int SEARCH_Y = 13;
-    public static final int SEARCH_WIDTH = 70;
-    public static final int SEARCH_HEIGHT = 12;
+    public static final int SEARCH_Y = 3;
+    public static final int SEARCH_WIDTH = 90;
+    public static final int SEARCH_HEIGHT = 11;
 
     /* 滚动条 */
-    public static final int SCROLL_X = 276;
+    public static final int SCROLL_X = 300;
     public static final int SCROLL_WIDTH = 4;
 
+    /* 队列状态条 */
+    public static final int QUEUE_STRIP_X = 5;
+    public static final int QUEUE_STRIP_Y = 85;
+    public static final int QUEUE_STRIP_WIDTH = 162;
+    public static final int QUEUE_STRIP_HEIGHT = 13;
+
     /* 刷新按钮 */
-    public static final int BTN_X = 181;
-    public static final int BTN_Y = 161;
-    public static final int BTN_WIDTH = 24;
-    public static final int BTN_HEIGHT = 13;
+    public static final int BTN_X = 5;
+    public static final int BTN_Y = 99;
+    public static final int BTN_WIDTH = 39;
+    public static final int BTN_HEIGHT = 12;
 
     /* 自动合成按钮 */
-    public static final int BTN_AUTO_X = 207;
-    public static final int BTN_AUTO_Y = 161;
-    public static final int BTN_AUTO_WIDTH = 24;
-    public static final int BTN_AUTO_HEIGHT = 13;
+    public static final int BTN_AUTO_X = 46;
+    public static final int BTN_AUTO_Y = 99;
+    public static final int BTN_AUTO_WIDTH = 39;
+    public static final int BTN_AUTO_HEIGHT = 12;
 
     /* 同类折叠开关 */
-    public static final int BTN_FOLD_X = 233;
-    public static final int BTN_FOLD_Y = 161;
-    public static final int BTN_FOLD_WIDTH = 24;
-    public static final int BTN_FOLD_HEIGHT = 13;
+    public static final int BTN_FOLD_X = 87;
+    public static final int BTN_FOLD_Y = 99;
+    public static final int BTN_FOLD_WIDTH = 39;
+    public static final int BTN_FOLD_HEIGHT = 12;
 
     /* 排序切换按钮 */
-    public static final int BTN_SORT_X = 259;
-    public static final int BTN_SORT_Y = 161;
-    public static final int BTN_SORT_WIDTH = 24;
-    public static final int BTN_SORT_HEIGHT = 13;
+    public static final int BTN_SORT_X = 128;
+    public static final int BTN_SORT_Y = 99;
+    public static final int BTN_SORT_WIDTH = 39;
+    public static final int BTN_SORT_HEIGHT = 12;
 
     /* 自动补齐开关 */
     public static final int BTN_REFILL_X = 92;
@@ -133,10 +150,8 @@ public final class GuiLayout {
     public static final int BTN_CLEAR_HEIGHT = 13;
 
     /* 接入存储计数 */
-    public static final int STORAGE_X = 182;
-    public static final int STORAGE_Y = 176;
-    public static final int STORAGE_WIDTH = 100;
-    public static final int STORAGE_HEIGHT = 9;
+    public static final int STORAGE_X = 53;
+    public static final int STORAGE_WIDTH = 114;
 
     /* 批量合成数量输入框 */
     public static final int BATCH_INPUT_X = 122;

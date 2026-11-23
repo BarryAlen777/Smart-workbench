@@ -63,15 +63,17 @@ public final class MaterialAvailability {
      * 没有任何物品候选的槽（比如纯流体的材料）一律当成满足，宁可放行也不要误报缺料。
      *
      * @param candidates 每个材料槽的候选物品（多选一）
-     * @param available  手上能用的材料，会在内部复制一份再扣，不会改动传进来的列表
+     * @param available  手上能用的材料，物品堆只读，每堆的剩余数量记在临时数组里
      * @return 与 candidates 等长的数组，true 表示这个槽能配上
      */
     public static boolean[] match(List<List<ItemStack>> candidates, List<ItemStack> available) {
-        List<ItemStack> remaining = new ArrayList<>();
+        int[] remainingCounts = new int[available.size()];
+        int stackIndex = 0;
         for (ItemStack stack : available) {
             if (stack != null && !stack.isEmpty()) {
-                remaining.add(stack.copy());
+                remainingCounts[stackIndex] = stack.getCount();
             }
+            stackIndex++;
         }
         boolean[] matched = new boolean[candidates.size()];
         List<Integer> order = new ArrayList<>();
@@ -88,14 +90,9 @@ public final class MaterialAvailability {
                 if (candidate == null || candidate.isEmpty()) {
                     continue;
                 }
-                int at = findMatching(remaining, candidate);
+                int at = findMatching(available, remainingCounts, candidate);
                 if (at >= 0) {
-                    ItemStack held = remaining.get(at);
-                    if (held.getCount() <= 1) {
-                        remaining.remove(at);
-                    } else {
-                        held.shrink(1);
-                    }
+                    remainingCounts[at]--;
                     matched[index] = true;
                     break;
                 }
@@ -125,11 +122,13 @@ public final class MaterialAvailability {
                 || ItemStack.isSameItemSameTags(held, candidate));
     }
 
-    private static int findMatching(List<ItemStack> available, ItemStack candidate) {
-        for (int i = 0; i < available.size(); i++) {
-            if (matches(available.get(i), candidate)) {
-                return i;
+    private static int findMatching(List<ItemStack> available, int[] remainingCounts, ItemStack candidate) {
+        int stackIndex = 0;
+        for (ItemStack held : available) {
+            if (remainingCounts[stackIndex] > 0 && matches(held, candidate)) {
+                return stackIndex;
             }
+            stackIndex++;
         }
         return -1;
     }

@@ -172,7 +172,10 @@ public record CraftableEntry(ResourceLocation recipeId, ItemStack result, boolea
         ItemStack result = buf.readItem();
         boolean chain = buf.readBoolean();
         int size = buf.readVarInt();
-        List<Option> alternatives = new ArrayList<>(Math.max(0, size));
+        if (size < 0 || size >= MAX_OPTIONS) {
+            throw new IllegalArgumentException("Invalid alternative recipe count: " + size);
+        }
+        List<Option> alternatives = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {
             alternatives.add(Option.read(buf));
         }

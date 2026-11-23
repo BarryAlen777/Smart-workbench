@@ -30,8 +30,7 @@ import java.util.UUID;
  * <ul>
  *   <li>数据包重载完成会发 {@code TagsUpdatedEvent}，版本号 +1，索引标脏；</li>
  *   <li>RecipeManager 实例被换掉（重载/换世界）也算脏——真正的重建推迟到下一次
- *       菜单使用时做（懒重建，重载那一下不集中烧线程）；</li>
- *   <li>配方总数变化作为最后一道保险（事件万一被别的模组吞了也能兜住）。</li>
+ *       菜单使用时做。命中缓存时不调用 {@code getRecipes()}，该方法会遍历并新建一份全量集合。</li>
  * </ul>
  * 建索引用的特殊配方自匹配复核带「打开界面那位玩家」做 crafting player：
  * 个别模组的特殊配方会看玩家身份，全服建一次时以第一次触发重建的那位玩家为准。
@@ -56,20 +55,18 @@ final class RecipeIndexCache {
          */
         final UUID openerId;
         final long seenEventStamp;
-        final int seenRecipeCount;
         final long stamp;
         final List<RecipeFacts> plain;
         final Map<Item, List<RecipeFacts>> byResult;
         final Map<Item, List<RecipeFacts>> usingItem;
         final Map<ResourceLocation, RecipeFacts> byId;
 
-        private Generation(RecipeManager manager, UUID openerId, long seenEventStamp, int seenRecipeCount,
+        private Generation(RecipeManager manager, UUID openerId, long seenEventStamp,
                            long stamp, List<RecipeFacts> plain, Map<Item, List<RecipeFacts>> byResult,
                            Map<Item, List<RecipeFacts>> usingItem, Map<ResourceLocation, RecipeFacts> byId) {
             this.manager = manager;
             this.openerId = openerId;
             this.seenEventStamp = seenEventStamp;
-            this.seenRecipeCount = seenRecipeCount;
             this.stamp = stamp;
             this.plain = plain;
             this.byResult = byResult;
@@ -79,8 +76,7 @@ final class RecipeIndexCache {
     }
 
     private static volatile Generation current;
-    /** 数据包重载事件戳：变了就标脏（方案一里取代「配方总数」当版本号的修法）。
-     *  客户端收标签同步包时在<b>网络线程</b>自增，服务端主线程要读它，所以用原子类。 */
+    /** 服务端数据包更新事件戳：变了就标脏；客户端接收标签同步不会使服务端索引失效。 */
     private static final java.util.concurrent.atomic.AtomicLong eventStamp =
             new java.util.concurrent.atomic.AtomicLong();
     private static long generationCounter;
@@ -178,11 +174,10 @@ final class RecipeIndexCache {
         RecipeManager manager = level.getRecipeManager();
         Generation g = current;
         long stamp = stampValue();
-        int count = manager.getRecipes().size();
         // openerId 不只是留档：上一代是无玩家身份建的（复核会剔除看玩家身份的特殊配方），
         // 这次带来了玩家就重建一次自愈。只多烧这一次——重建出的新一代 openerId 非空，
         // 之后的调用全部命中快路径，不会反复重建（审查报告 r186 问题 2）。
-        if (g != null && g.manager == manager && g.seenEventStamp == stamp && g.seenRecipeCount == count
+        if (g != null && g.manager == manager && g.seenEventStamp == stamp
                 && (g.openerId != null || opener == null)) {
             return g;
         }
@@ -234,8 +229,7 @@ final class RecipeIndexCache {
             entry.setValue(List.copyOf(entry.getValue()));
         }
         generationCounter++;
-        return new Generation(manager, opener == null ? null : opener.getUUID(), stamp,
-                manager.getRecipes().size(), generationCounter,
+        return new Generation(manager, opener == null ? null : opener.getUUID(), stamp, generationCounter,
                 List.copyOf(plain), Map.copyOf(byResult), Map.copyOf(usingItem), Map.copyOf(byId));
     }
 }

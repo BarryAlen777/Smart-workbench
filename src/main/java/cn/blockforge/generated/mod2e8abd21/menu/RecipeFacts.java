@@ -19,9 +19,9 @@ import net.minecraft.world.level.Level;
 import net.minecraftforge.common.ForgeHooks;
 import net.minecraftforge.common.crafting.IShapedRecipe;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.HashSet;
 
 /**
  * 一份合成配方的「派生数据」：材料表、产物、每个材料的候选物品、3x3 摆位、
@@ -71,7 +71,7 @@ final class RecipeFacts {
         this.previews = new ItemStack[n][];
         this.candidateItems = new Item[n][];
         this.simple = new boolean[n];
-        Set<Item> seen = new HashSet<>();
+        Set<Item> seen = new LinkedHashSet<>();
         for (int i = 0; i < n; i++) {
             Ingredient ingredient = list.get(i);
             if (ingredient.isEmpty()) {

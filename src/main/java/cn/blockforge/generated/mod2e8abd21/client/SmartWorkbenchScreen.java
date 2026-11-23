@@ -48,7 +48,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 智能工作台界面：左边 3x3 合成区（照用户参考图的比例），右边 5 列可合成列表。
+ * 智能工作台界面：左边 3x3 合成区，右边是可切换排版的可合成列表。
  * <p>
  * <b>所有坐标都来自 {@link GuiLayout}</b>，而 GuiLayout 和 GUI 贴图是 tools/gen_gui_texture.py
  * 从同一份 tools/gui_layout.json 生成的 —— 贴图上的格子框就是按这些坐标画的，两边不可能错位。
@@ -58,9 +58,6 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
 
     private static final org.slf4j.Logger LOGGER = com.mojang.logging.LogUtils.getLogger();
 
-    private static final ResourceLocation BACKGROUND =
-            new ResourceLocation(SmartWorkbenchMod.MOD_ID, "textures/gui/smart_workbench.png");
-
     private static final int TEXTURE_W = GuiLayout.TEXTURE_WIDTH;
     private static final int TEXTURE_H = GuiLayout.TEXTURE_HEIGHT;
 
@@ -69,12 +66,6 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     private static final int PANEL_Y = GuiLayout.PANEL_Y;
     private static final int PANEL_W = GuiLayout.PANEL_WIDTH;
     private static final int PANEL_H = GuiLayout.PANEL_HEIGHT;
-
-    private static final int LIST_COLS = GuiLayout.LIST_COLS;
-    private static final int LIST_ROWS = GuiLayout.LIST_ROWS;
-    private static final int CELL = GuiLayout.LIST_PITCH;
-    private static final int LIST_X = GuiLayout.LIST_ITEM_X;
-    private static final int LIST_Y = GuiLayout.LIST_ITEM_Y;
 
     private static final int SCROLL_X = GuiLayout.SCROLL_X;
     private static final int SCROLL_W = GuiLayout.SCROLL_WIDTH;
@@ -114,7 +105,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     private static final int SORT_BUTTON_W = GuiLayout.BTN_SORT_WIDTH;
     private static final int SORT_BUTTON_H = GuiLayout.BTN_SORT_HEIGHT;
 
-    /** 分类键行（宽松版）：上排 4 个（28~45）、下排 4 个（141~158）各占一行，步进都是 24；frame 是 18×18 外框左上角，图标画在 +1。 */
+    /** 上下两排分类键各有 4 个，坐标取 18×18 外框左上角，图标向内偏移 1 像素。 */
     private static final int TAB_TOP_X = GuiLayout.TABS_TOP_FRAME_X;
     private static final int TAB_TOP_Y = GuiLayout.TABS_TOP_FRAME_Y;
     private static final int TAB_TOP_PITCH = GuiLayout.TABS_TOP_PITCH;
@@ -281,6 +272,10 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     private Component resultTip2;
     /** 是否正在按住右侧滚动条拖动列表。 */
     private boolean draggingScroll;
+    private CraftListLayout listLayout;
+    /** 按住切换键时忽略系统发出的重复按键事件。 */
+    private InputConstants.Key heldLayoutKey;
+    private int layoutMouseButton = -1;
     /**
      * 客户端镜像服务端的「每 4 tick 最多处理一个重操作」冷却。
      * 以前客户端在发包前就改了选中项、放了音效，但服务端会把 200ms 内的第二个包直接丢掉，
@@ -487,11 +482,11 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     private boolean helpBusProbeLogged;
     private boolean helpGuiProbeLogged;
 
-    /** 队列状态条：「物品栏」三个字右侧那段空格（右边沿到背包行最右格前）。 */
-    private static final int QS_X = 38;
-    private static final int QS_Y = 85;
-    private static final int QS_W = 114;
-    private static final int QS_H = 13;
+    /** 队列状态条横跨背包宽度，位于四个功能按钮上方。 */
+    private static final int QS_X = GuiLayout.QUEUE_STRIP_X;
+    private static final int QS_Y = GuiLayout.QUEUE_STRIP_Y;
+    private static final int QS_W = GuiLayout.QUEUE_STRIP_WIDTH;
+    private static final int QS_H = GuiLayout.QUEUE_STRIP_HEIGHT;
     /** 队列面板：176×160，盖在整个界面正中。 */
     private static final int QP_W = 176;
     private static final int QP_H = 160;
@@ -511,6 +506,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
 
     public SmartWorkbenchScreen(SmartWorkbenchMenu menu, Inventory playerInventory, Component title) {
         super(menu, playerInventory, title);
+        this.listLayout = ClientPrefs.lastListLayout();
         this.imageWidth = TEXTURE_W;
         this.imageHeight = TEXTURE_H;
         this.titleLabelX = GuiLayout.LABEL_TITLE_X;
@@ -729,25 +725,22 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
 
     /** 列表按行滚动：最多能往下滚几行。 */
     private int maxScroll() {
-        int rows = (this.display.size() + LIST_COLS - 1) / LIST_COLS;
-        return Math.max(0, rows - LIST_ROWS);
+        int columns = this.listLayout.columns;
+        int rows = (this.display.size() + columns - 1) / columns;
+        return Math.max(0, rows - this.listLayout.rows);
     }
 
     @Override
     protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
-        // 关键：必须把贴图真实尺寸传给 blit。7 参数的 blit 内部按 256x256 换算 UV，
-        // 我们这张是 292x166，于是整张贴图会被纵向拉伸 256/166≈1.54 倍、右边裁掉 12%，
-        // 每一个格子都会跟着偏——这就是之前"重画贴图还是错位"的真正原因。
-        graphics.blit(BACKGROUND, this.leftPos, this.topPos, 0.0F, 0.0F,
+        // 把贴图的实际尺寸传给 blit，让格子底图与点击坐标对齐。
+        graphics.blit(this.listLayout.background, this.leftPos, this.topPos, 0.0F, 0.0F,
                 TEXTURE_W, TEXTURE_H, TEXTURE_W, TEXTURE_H);
 
         ensureDisplay();
         refreshStatics();
         this.scroll = Mth.clamp(this.scroll, 0, maxScroll());
 
-        // 上移 1 像素：贴图在标题区下沿（y=26）有一条装饰横线，字贴太近会像被线切掉。
-        // 标题按用户要求左移，右边整段让给搜索框（坐标都在 GuiLayout 里）。
-        // 标题可用宽度只到搜索框左边缘，英文「Craftable」放不下时就等比缩小，不压到搜索框上。
+        // 「可合成」和搜索框共用上排分类键上方的标题行，长译文等比缩小到可用宽度。
         // 标题、搜索框、批量数量框这一行全是「底 fill + 字」，不和任何物品图标交叠：
         // 整段攒进一个 drawManaged（掉帧方案 A4）。EditBox 也放进批次里——1.20.1 的
         // 它内部只按宽度截字符串、不依赖裁剪框，批内渲染安全（A5）；没焦点又空着时
@@ -769,16 +762,16 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         });
 
         // 分类键：上排 4 个（全部/建筑轮换/功能/红石）在列表头顶，下排 4 个（工具/战斗/食物/其他）
-        // 单独占列表底下一行，功能按钮再往下一行。先铺高亮和图标，数量角标和空类灰纱随后叠到角标层。
+        // 单独占列表底下一行。先铺高亮和图标，数量角标和空类灰纱随后叠到角标层。
         drawCategoryTabs(graphics, mouseX, mouseY);
 
-        // 5x5 的配方图标。
+        // 当前可见的配方图标。
         // 露出来的这一窗格子下标是连续的（row*COLS+col），所以从 scroll*COLS 往后数就行；
         // 第一遍只画每格的底和高亮加物品图标，角标（像素图标和数字）留到第二遍一起画（见 drawCellBadges）。
         int hovered = cellIndexAt(mouseX, mouseY);
-        int firstCell = this.scroll * LIST_COLS;
+        int firstCell = this.scroll * this.listLayout.columns;
         int visibleCells = Math.max(0,
-                Math.min(this.display.size() - firstCell, LIST_ROWS * LIST_COLS));
+                Math.min(this.display.size() - firstCell, this.listLayout.rows * this.listLayout.columns));
         int lastCell = firstCell + visibleCells;
         // 分两遍画：悬停底和金边先在 drawManaged 里攒成一批提交，物品图标再逐格画。
         // 混在一起画的话每格的 fill 都会被后面的 renderItem 冲掉一次批次（掉帧问题 5）。
@@ -786,25 +779,29 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
             for (int index = firstCell; index < lastCell; index++) {
                 CraftableListView.Cell cell = this.display.get(index);
                 int offset = index - firstCell;
-                int x = this.leftPos + LIST_X + (offset % LIST_COLS) * CELL;
-                int y = this.topPos + LIST_Y + (offset / LIST_COLS) * CELL;
+                int x = this.leftPos + this.listLayout.iconX(offset);
+                int y = this.topPos + this.listLayout.iconY(offset);
                 if (hovered == index) {
-                    // 贴图上的格子框是 18x18，左上角比物品坐标各小 1 像素，高亮正好盖住整格
-                    graphics.fill(x - 1, y - 1, x + CELL - 1, y + CELL - 1, HOVER_BG);
+                    // 格子外框从物品坐标往左上各偏 1 像素，高亮覆盖整个外框。
+                    graphics.fill(x - 1, y - 1, x + this.listLayout.cell - 1, y + this.listLayout.cell - 1, HOVER_BG);
                 }
                 if (!cell.header() && this.selectedRecipe != null
                         && this.selectedRecipe.equals(cell.entry().recipeId())) {
                     // 选中的那格描一圈金边：自动合成按钮和快捷键要作用在它身上
-                    graphics.renderOutline(x - 1, y - 1, CELL, CELL, SELECT_COLOR);
+                    graphics.renderOutline(x - 1, y - 1, this.listLayout.cell, this.listLayout.cell, SELECT_COLOR);
                 }
             }
         });
         for (int index = firstCell; index < lastCell; index++) {
             CraftableListView.Cell cell = this.display.get(index);
             int offset = index - firstCell;
-            int x = this.leftPos + LIST_X + (offset % LIST_COLS) * CELL;
-            int y = this.topPos + LIST_Y + (offset / LIST_COLS) * CELL;
-            graphics.renderItem(cell.entry().result(), x, y);
+            int x = this.leftPos + this.listLayout.iconX(offset);
+            int y = this.topPos + this.listLayout.iconY(offset);
+            graphics.pose().pushPose();
+            graphics.pose().translate(x, y, 0.0F);
+            graphics.pose().scale(this.listLayout.iconScale, this.listLayout.iconScale, 1.0F);
+            graphics.renderItem(cell.entry().result(), 0, 0);
+            graphics.pose().popPose();
         }
         drawCellBadges(graphics, firstCell, lastCell);
         drawCategoryTabOverlays(graphics);
@@ -821,14 +818,14 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         boolean foldHovered = isPointInFoldButton(mouseX, mouseY);
         boolean sortHovered = isPointInSortButton(mouseX, mouseY);
         boolean clearHovered = isPointInClearButton(mouseX, mouseY);
-        // 滚动条滑块 + 六个功能按钮 + 存储计数行 + 队列状态条：这一段全是底和高亮文字、
+        // 滚动条滑块 + 六个功能按钮 + 队列状态条：这一段全是底和高亮文字、
         // 不再和任何物品图标交叠，整块攒进一个 drawManaged —— 原来这里每帧要十几次
         // "画字即提交"（drawString 的 flushIfUnmanaged），是界面掉帧的大头之一。
         graphics.drawManaged(() -> {
             if (maxScroll > 0) {
-                int trackTop = this.topPos + LIST_Y - 1;
-                int trackHeight = LIST_ROWS * CELL;
-                int thumbHeight = Math.max(10, (trackHeight - 2) * LIST_ROWS / (maxScroll + LIST_ROWS));
+                int trackTop = this.topPos + this.listLayout.top;
+                int trackHeight = this.listLayout.height;
+                int thumbHeight = Math.max(10, (trackHeight - 2) * this.listLayout.rows / (maxScroll + this.listLayout.rows));
                 int thumbTop = trackTop + 1 + (trackHeight - 2 - thumbHeight) * this.scroll / maxScroll;
                 graphics.fill(this.leftPos + SCROLL_X + 1, thumbTop,
                         this.leftPos + SCROLL_X + SCROLL_W - 1, thumbTop + thumbHeight, SCROLL_THUMB);
@@ -881,14 +878,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
             this.clearHovered = clearHovered;
             this.refreshHovered = refreshHovered;
 
-            // 接入存储 / 输出容器计数：宽松版恢复整行全称「接入存储: N  输出: N」，
-            // 单独占面板最底下一行，一眼看懂，不用悬停。英文等长译文放不下 100 像素时等比缩小。
-            // 整行字只有两个数字会变：数字没变就连组件带宽度一起沿用上一帧的（方案 A2）。
-            drawLeftFitted(graphics, storageLine(),
-                    this.leftPos + GuiLayout.STORAGE_X, this.topPos + GuiLayout.STORAGE_Y, TEXT_DIM,
-                    GuiLayout.STORAGE_WIDTH);
-
-            // 队列状态条：「物品栏」那行右侧的 114×13，队里排了东西才现身。
+            // 队里排了东西时，在左侧功能按钮上方显示状态条。
             drawQueueStrip(graphics, mouseX, mouseY);
             // 问号按钮：工作台标题栏左上角，点开/收起操作说明面板。
             // 浮层形态下面板自己会在暗层之上重画一次，这里照旧画底一份，省得再分叉。
@@ -916,11 +906,8 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         // 这里先把这一帧已经排队的图标、数量角标统统提交掉，再画提示框和说明文字，
         // 保证它们落在图标之后的那一批里。
         graphics.flush();
-        // 「物品栏」三个字放在这里：父类的 renderLabels 已经画过一轮，别的模组要往容器界面上
-        // 叠东西也叠完了（它们挂在 Forge 的 ContainerScreenEvent.Render.Foreground 上，
-        // 在 super.render 内部就执行完了）。我们这时候再画，就一定在最上层——之前那版字画在
-        // renderLabels 里，真机上整行都看不见，这就是兜底。
-        drawInventoryLabel(graphics);
+        // 等容器界面和其他模组的前景都画完，再补画背包标题和存储计数。
+        drawInventoryHeader(graphics);
         if (this.queuePanelOpen) {
             // 队列面板开着：它就是这一帧的主角。底下的物品提示框、按钮说明统统不画——
             // 以前面板和提示框同站 z=400，GL_LESS 同深判不过，先画的物品说明会"透出"面板
@@ -1140,7 +1127,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         graphics.pose().translate(0.0F, 0.0F, GROUP_CHIP_Z);
         // 右缘钉在 ix + 14（描边后到 ix + 15，正好压在图标右沿）。
         // 三款画法现在都落在 5 行的框里，顶行统一 iy + 9（到 iy + 13），贴底效果一致。
-        drawCountDigits(graphics, text, ix + 14, iy + 9, color);
+        drawCountDigits(graphics, text, ix + 14, iy + 9, TAB_CELL - 2, color);
         graphics.pose().popPose();
     }
 
@@ -1335,7 +1322,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     }
 
     /**
-     * 列表空的时候，把提示文字在 5x5 区域里居中排，避免压在格子上显得乱。
+     * 列表空的时候，把提示文字在 5×6 区域里居中排，避免压在格子上显得乱。
      * <p>
      * 提示内容只跟「语言 + 分类 + 搜索词」有关，行排版和行宽先量好存起来
      * （掉帧方案 A2）；字本来就两三行，缓存的意义主要是<b>别每帧走排版器</b>。
@@ -1360,8 +1347,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
                 message = label("gui." + SmartWorkbenchMod.MOD_ID + ".panel.empty",
                         "接入存储和背包里暂时没有能直接合成的东西");
             }
-            int width = LIST_COLS * CELL - 8;
-            List<FormattedCharSequence> lines = this.font.split(message, width);
+            List<FormattedCharSequence> lines = this.font.split(message, this.listLayout.width - 8);
             List<Integer> widths = new ArrayList<>(lines.size());
             for (FormattedCharSequence line : lines) {
                 widths.add(this.font.width(line));
@@ -1370,15 +1356,14 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
             this.emptyHintWidths = widths;
         }
         graphics.drawManaged(() -> {
-            int width = LIST_COLS * CELL - 8;
-            int areaTop = this.topPos + LIST_Y;
-            int total = emptyHintLines.size() * (this.font.lineHeight + 1);
-            int y = areaTop + (LIST_ROWS * CELL - total) / 2 + 2;
+            int lineStep = this.font.lineHeight + 1;
+            int total = emptyHintLines.size() * lineStep;
+            int y = this.topPos + this.listLayout.top + (this.listLayout.height - total) / 2;
             for (int i = 0; i < emptyHintLines.size(); i++) {
-                // 提示文字压在下方的深紫灰格子上，必须用白色 + 阴影才看得清
+                // 阴影帮助白字跨过浅色格缝时保持清晰。
                 graphics.drawString(this.font, emptyHintLines.get(i),
-                        this.leftPos + LIST_X + (width - emptyHintWidths.get(i)) / 2, y, TEXT_ON_DARK, false);
-                y += this.font.lineHeight + 1;
+                        this.leftPos + this.listLayout.left + (this.listLayout.width - emptyHintWidths.get(i)) / 2, y, TEXT_ON_DARK, true);
+                y += lineStep;
             }
         });
     }
@@ -1465,8 +1450,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     /**
      * 链式项角标：右上角一枚紫色简化链环（图案见 {@link #CHAIN_LINK}）。
      * <p>
-     * 位置对齐：图案按宽度右靠，图案右缘落在 x + CELL - 2（像素列 x + 16），再往外描 1 像素
-     * 黑边后填到 x + CELL - 1（不含），和右下角数量数字的右缘同一条竖线；
+     * 图案和右下角的数量数字对齐，另外给 1 像素的黑色描边留出空间。
      * 上边缘 y + 1，占 y + 0..y + 4。右列自上而下只剩链环（顶）→ 数量数字（底），
      * 中间一段空着——玩家反馈"右边看着很挤"后，「可换配方」箭头已搬回左侧星星下方
      * （见 {@link #drawAltBadge}）。描边见 {@link #drawPixelBadge}。
@@ -1474,7 +1458,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     private void drawChainBadge(GuiGraphics graphics, int x, int y) {
         graphics.pose().pushPose();
         graphics.pose().translate(0.0F, 0.0F, GROUP_CHIP_Z);
-        drawPixelBadge(graphics, CHAIN_LINK_RUNS, x + CELL - 2 - CHAIN_LINK[0].length(), y + 1, CHAIN_COLOR);
+        drawPixelBadge(graphics, CHAIN_LINK_RUNS, x + this.listLayout.cell - 2 - CHAIN_LINK[0].length(), y + 1, CHAIN_COLOR);
         graphics.pose().popPose();
     }
 
@@ -1749,12 +1733,13 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
      * 两款都落在同一个 5 行的框里（点阵 5 行，字体款按倍率顶到同一条底线），
      * 所以只需要一个锚点 {@code pixelTopRow}（点阵款的顶行）。
      */
-    private void drawCountDigits(GuiGraphics graphics, String text, int rightCol, int pixelTopRow, int color) {
+    private void drawCountDigits(GuiGraphics graphics, String text, int rightCol, int pixelTopRow,
+                                 int maxWidth, int color) {
         if (DigitStylePref.pixelDigits()) {
             drawPixelDigits(graphics, text, rightCol, pixelTopRow, color);
             return;
         }
-        drawScaledFontDigits(graphics, text, rightCol, pixelTopRow, BADGE_SCALE, color);
+        drawScaledFontDigits(graphics, text, rightCol, pixelTopRow, BADGE_SCALE, maxWidth, color);
     }
 
     /**
@@ -1773,14 +1758,11 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
      * 都 {@code Math.round} 到整像素再缩放，字形网格和屏幕像素对齐，边缘是硬的；
      * 代价只是右缘最多差半个像素，肉眼看不出来。
      * <p>
-     * 0.7 倍时三位数（「999」约 12.6 像素）稳稳放得下；只有数量过千显示的「999+」四位
-     * 会宽到 16.8 像素、比字面（{@code CELL - 2}）宽一点，这里按可用宽度等比收窄再画，
-     * 不越界压进邻格——正常三位数不走这条。
+     * 四位数可能超过分类键的可用宽度，超出时按当前格子的可用宽度等比缩小。
      */
     private void drawScaledFontDigits(GuiGraphics graphics, String text, int rightCol, int pixelTopRow,
-                                      float scale, int color) {
+                                      float scale, int maxWidth, int color) {
         float scaledWidth = this.font.width(text) * scale;
-        float maxWidth = CELL - 2;
         if (scaledWidth > maxWidth) {
             scale *= maxWidth / scaledWidth;
             scaledWidth = maxWidth;
@@ -1801,15 +1783,9 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
      */
     private static final float BADGE_SCALE = 0.7F;
 
-    /** 右下角的堆叠数量角标：两款画法见 {@link #drawCountDigits}，默认 0.7 倍字体，贴底从 y + 11 起画。
-     * <p>
-     * 早前这里走的是原版 {@link GuiGraphics#renderItemDecorations}，它按 16 格画满、挡住物品；
-     * 后来换成缩放的原版字体（玩家截图里那款的位置，倍率这轮是 0.7）。0.7 倍字体九遍描边后
-     * 最低到 y + 15、最高到 y + 9（顶行黑边），正好落在格子底边框上方；
-     * 右侧这一列从上到下就它和顶上的链环两样东西——「可换配方」箭头在左侧（见 {@link #drawAltBadge}），
-     * 它俩最宽也只是在 y + 9 那一行和箭头的下描边黑压黑，位数再多也压不到绿芯。
-     * 白字、纯黑描边，右缘贴到链环角标同一条竖线。
-     * 数量 1 不画（和原版一致），超过 999 显示成 999+。
+    /**
+     * 数量用小号白字和黑描边贴住图标右下角，与右上链环对齐，给左侧的可换配方箭头留开空间。
+     * 数量 1 时省略角标，超过 999 显示成 999+。
      */
     private void drawSmallCount(GuiGraphics graphics, ItemStack stack, int x, int y) {
         int count = stack.getCount();
@@ -1819,10 +1795,8 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         String text = count > 999 ? "999+" : String.valueOf(count);
         graphics.pose().pushPose();
         graphics.pose().translate(0.0F, 0.0F, GROUP_CHIP_Z);
-        // 右缘钉在 x + CELL - 3：和右上角链环角标（含描边）的最后一条竖线对齐。
-        // 两款都压在同一条底线上：点阵从 y + 11 画到 y + 15 贴住图标底沿，0.7 倍字体按自己的倍率
-        // 往上顶到同一条底线，同样贴住底沿。
-        drawCountDigits(graphics, text, x + CELL - 3, y + 11, GROUP_COUNT_COLOR);
+        int size = this.listLayout.cell;
+        drawCountDigits(graphics, text, x + size - 3, y + size - 7, size - 2, GROUP_COUNT_COLOR);
         graphics.pose().popPose();
     }
 
@@ -1846,10 +1820,11 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     private void drawGroupHeaderRing(GuiGraphics graphics, CraftableListView.Cell cell, int x, int y) {
         graphics.pose().pushPose();
         graphics.pose().translate(0.0F, 0.0F, GROUP_CHIP_Z);
-        graphics.renderOutline(x - 1, y - 1, CELL, CELL, GROUP_COLOR);
-        // 成员数和列表格子的数量数字同一套画法，位置、右对齐算法、贴底完全一致（三款都用 y + 11 起 5 行）。
-        drawCountDigits(graphics, String.valueOf(cell.groupSize()), x + CELL - 3, y + 11,
-                GROUP_COUNT_COLOR);
+        int size = this.listLayout.cell;
+        graphics.renderOutline(x - 1, y - 1, size, size, GROUP_COLOR);
+        // 成员数和普通配方的数量数字对齐。
+        drawCountDigits(graphics, String.valueOf(cell.groupSize()), x + size - 3, y + size - 7,
+                size - 2, GROUP_COUNT_COLOR);
         graphics.pose().popPose();
     }
 
@@ -1914,8 +1889,8 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
             for (int index = firstCell; index < lastCell; index++) {
                 CraftableListView.Cell cell = this.display.get(index);
                 int offset = index - firstCell;
-                int x = this.leftPos + LIST_X + (offset % LIST_COLS) * CELL;
-                int y = this.topPos + LIST_Y + (offset / LIST_COLS) * CELL;
+                int x = this.leftPos + this.listLayout.iconX(offset);
+                int y = this.topPos + this.listLayout.iconY(offset);
                 if (cell.header()) {
                     drawGroupHeaderRing(graphics, cell, x, y);
                     continue;
@@ -1940,8 +1915,8 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
                     continue;
                 }
                 int offset = index - firstCell;
-                int x = this.leftPos + LIST_X + (offset % LIST_COLS) * CELL;
-                int y = this.topPos + LIST_Y + (offset / LIST_COLS) * CELL;
+                int x = this.leftPos + this.listLayout.iconX(offset);
+                int y = this.topPos + this.listLayout.iconY(offset);
                 drawGroupHeaderMark(graphics, cell, x, y);
             }
         });
@@ -1949,6 +1924,12 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (ModKeyMappings.TOGGLE_LIST_LAYOUT.matchesMouse(button)
+                && modifierActive(ModKeyMappings.TOGGLE_LIST_LAYOUT)) {
+            this.layoutMouseButton = button;
+            toggleListLayout();
+            return true;
+        }
         // 问号按钮：点开展开面板、再点收回。排在队列面板之前——队列面板开着时点问号，
         // 一次点击就完成「收队列、开说明」，不用先关一层再点。
         if (button == 0 && helpBtnHit(mouseX, mouseY)) {
@@ -2461,11 +2442,11 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         if (at < 0) {
             return; // 列表刚被服务端换掉（库存变了）：选中的金边还在，只是这一屏露不出来
         }
-        int row = at / LIST_COLS;
+        int row = at / this.listLayout.columns;
         if (row < this.scroll) {
             this.scroll = row;
-        } else if (row >= this.scroll + LIST_ROWS) {
-            this.scroll = row - LIST_ROWS + 1;
+        } else if (row >= this.scroll + this.listLayout.rows) {
+            this.scroll = row - this.listLayout.rows + 1;
         }
     }
 
@@ -2608,8 +2589,32 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         noteCraftUse(entry.result());
     }
 
+    private void toggleListLayout() {
+        ensureDisplay();
+        int previousFirst = this.scroll * this.listLayout.columns;
+        this.listLayout = this.listLayout == CraftListLayout.LARGE ? CraftListLayout.COMPACT : CraftListLayout.LARGE;
+        this.scroll = Mth.clamp(previousFirst / this.listLayout.columns, 0, maxScroll());
+        this.draggingScroll = false;
+        this.emptyHintProbe = null;
+        ClientPrefs.saveListLayout(this.listLayout);
+        playClickSound();
+    }
+
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        // F10 在搜索时也能切换。改绑成可输入的字符后，优先留给文本框。
+        KeyMapping layoutBinding = ModKeyMappings.TOGGLE_LIST_LAYOUT;
+        if (layoutBinding.matches(keyCode, scanCode)) {
+            InputConstants.Key pressed = InputConstants.getKey(keyCode, scanCode);
+            if (pressed.equals(this.heldLayoutKey)) {
+                return true;
+            }
+            if (modifierActive(layoutBinding) && !(textBoxFocused() && typesCharacter(keyCode))) {
+                this.heldLayoutKey = pressed;
+                toggleListLayout();
+                return true;
+            }
+        }
         // 数量数字样式切换（默认 F8，键位在「控制 → 按键绑定 → 智能工作台」里改）：
         // 在「原版字体」和「点阵数字」两款之间来回换，切换时在动作栏报一句当前是哪款。
         // 选中的那一款写进客户端配置（config/smart_workbench-client.toml），重开游戏仍记得。
@@ -2725,6 +2730,15 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     }
 
     @Override
+    public boolean keyReleased(int keyCode, int scanCode, int modifiers) {
+        if (this.heldLayoutKey != null && this.heldLayoutKey.equals(InputConstants.getKey(keyCode, scanCode))) {
+            this.heldLayoutKey = null;
+            return true;
+        }
+        return super.keyReleased(keyCode, scanCode, modifiers);
+    }
+
+    @Override
     public boolean charTyped(char codePoint, int modifiers) {
         if (this.queueQtyBox != null && this.queueQtyBox.isFocused()) {
             this.queueQtyBox.charTyped(codePoint, modifiers);
@@ -2740,6 +2754,10 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (this.layoutMouseButton == button) {
+            this.layoutMouseButton = -1;
+            return true;
+        }
         // 文本框自己也要收到松开事件，否则它内部的拖动状态会一直挂着。
         EditBox box = focusedTextBox();
         if (box != null && box.mouseReleased(mouseX, mouseY, button)) {
@@ -3012,7 +3030,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         if (overResult) {
             this.hoveredSlot = null;
         }
-        // 原版这句只会处理"鼠标下面是真 Slot"的情况；右侧 5x5 列表里的图标是我们自己画的假图标，
+        // 原版这句只会处理"鼠标下面是真 Slot"的情况；右侧 5×6 列表里的图标是我们自己画的假图标，
         // 所以下面再补一份列表项的提示框。
         super.renderTooltip(graphics, mouseX, mouseY);
         ensureDisplay();
@@ -3481,17 +3499,18 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
 
     /** 鼠标落在哪个列表项上；没落在格子上返回 -1。 */
     private int cellIndexAt(double mouseX, double mouseY) {
-        double localX = mouseX - (this.leftPos + LIST_X);
-        double localY = mouseY - (this.topPos + LIST_Y);
-        if (localX < 0 || localY < 0) {
+        double localX = mouseX - (this.leftPos + this.listLayout.left);
+        double localY = mouseY - (this.topPos + this.listLayout.top);
+        if (localX < 0 || localX >= this.listLayout.width || localY < 0 || localY >= this.listLayout.height) {
             return -1;
         }
-        int col = (int) (localX / CELL);
-        int row = (int) (localY / CELL);
-        if (col < 0 || col >= LIST_COLS || row < 0 || row >= LIST_ROWS) {
+        int col = (int) (localX / this.listLayout.pitchX);
+        int row = (int) (localY / this.listLayout.pitchY);
+        if (localX - col * this.listLayout.pitchX >= this.listLayout.cell
+                || localY - row * this.listLayout.pitchY >= this.listLayout.cell) {
             return -1;
         }
-        int index = (this.scroll + row) * LIST_COLS + col;
+        int index = (this.scroll + row) * this.listLayout.columns + col;
         return index < this.display.size() ? index : -1;
     }
 
@@ -3629,10 +3648,10 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     }
 
     private boolean isPointInScrollBar(double mouseX, double mouseY) {
-        int x = this.leftPos + SCROLL_X - 2;
-        int y = this.topPos + LIST_Y - 1;
-        int height = LIST_ROWS * CELL;
-        return mouseX >= x && mouseX < x + SCROLL_W + 4 && mouseY >= y && mouseY < y + height;
+        int left = Math.max(SCROLL_X - 2, this.listLayout.left + this.listLayout.width);
+        int right = SCROLL_X + SCROLL_W + 2;
+        int y = this.topPos + this.listLayout.top;
+        return pointIn(mouseX, mouseY, this.leftPos + left, y, right - left, this.listLayout.height);
     }
 
     /** 根据鼠标在滚动轨道上的位置换算列表行偏移。 */
@@ -3642,9 +3661,9 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
             this.scroll = 0;
             return;
         }
-        int trackTop = this.topPos + LIST_Y - 1;
-        int trackHeight = LIST_ROWS * CELL;
-        int thumbHeight = Math.max(10, (trackHeight - 2) * LIST_ROWS / (max + LIST_ROWS));
+        int trackTop = this.topPos + this.listLayout.top;
+        int trackHeight = this.listLayout.height;
+        int thumbHeight = Math.max(10, (trackHeight - 2) * this.listLayout.rows / (max + this.listLayout.rows));
         int movable = Math.max(1, trackHeight - 2 - thumbHeight);
         double thumbCenter = mouseY - trackTop - thumbHeight / 2.0D;
         this.scroll = Mth.clamp((int) Math.round((thumbCenter - 1) * max / movable), 0, max);
@@ -3652,25 +3671,23 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
 
     @Override
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
-        // 这里只留标题。「物品栏」不在这画了：真机上那行字整行不见了，而同一次调用的标题好好的，
-        // 排查下来是父类给的 playerInventoryTitle 在这个环境里画出来是空的（宽 0、字也是空串），
-        // 所以那行字改成自己取词、自己画，而且放到整帧最上层，见 {@link #drawInventoryLabel}。
+        // 「物品栏」所在的一行由 {@link #drawInventoryHeader} 在前景最后绘制。
         // 包进 drawManaged：省掉那一下 disable/enable 深度测试的开销（掉帧方案 A4）。
         graphics.drawManaged(() ->
                 graphics.drawString(this.font, this.title, this.titleLabelX, this.titleLabelY, TEXT_MAIN, false));
     }
 
-    /**
-     * 背包那一栏的「物品栏」三个字。
-     * <p>
-     * 画在 render 的末尾（所有物品图标、数量角标、提示框、别的模组往容器界面上叠的东西都画完之后），
-     * 所以不管底下有什么都没法把它盖住。位置固定用 GuiLayout 的坐标：宽松版里它在背包正上方那一行
-     * （y=88），上面是「清空/自动补齐」按钮（到 y=83），下面是背包格子（从 y=96 起），正好夹在中间。
-     */
-    private void drawInventoryLabel(GuiGraphics graphics) {
-        drawLeftFitted(graphics, inventoryLabel(),
-                this.leftPos + this.inventoryLabelX, this.topPos + this.inventoryLabelY,
-                TEXT_MAIN, inventoryLabelRoom());
+    /** 背包上方一行，左侧是标题，右侧是接入存储和输出容器的计数。 */
+    private void drawInventoryHeader(GuiGraphics graphics) {
+        int y = this.topPos + this.inventoryLabelY;
+        Fitted counts = storageLine();
+        int countsWidth = Math.min(counts.width(), GuiLayout.STORAGE_WIDTH);
+        int countsX = this.leftPos + GuiLayout.STORAGE_X + GuiLayout.STORAGE_WIDTH - countsWidth;
+        graphics.drawManaged(() -> {
+            drawLeftFitted(graphics, inventoryLabel(), this.leftPos + this.inventoryLabelX, y,
+                    TEXT_MAIN, inventoryLabelRoom());
+            drawLeftFitted(graphics, counts, countsX, y, TEXT_DIM, GuiLayout.STORAGE_WIDTH);
+        });
     }
 
     /**
@@ -3701,10 +3718,9 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         return this.inventoryLabelCache;
     }
 
-    /** 这行字横向能用到哪里：一直到背包最右格的右边缘，别越过面板边界。 */
+    /** 标题与右侧计数之间留 3 像素。 */
     private int inventoryLabelRoom() {
-        int invRight = GuiLayout.INV_ITEM_X + (GuiLayout.INV_COLS - 1) * GuiLayout.INV_PITCH + 18;
-        return invRight - this.inventoryLabelX;
+        return GuiLayout.STORAGE_X - this.inventoryLabelX - 3;
     }
 
     /* ==================== 合成队列：状态条 / 管理面板 / 按键动作 ==================== */
@@ -4353,8 +4369,12 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
                 "清空：清空合成栏物品，材料会原路返回");
         helpItem(lines, "gui." + SmartWorkbenchMod.MOD_ID + ".help.btn_refill",
                 "自动补齐：会自动对所选配方缺失的中间产物进行制作");
-        // 显示设置：数量数字的样式切换键（键位可在按键绑定里改，所以这里现取）。
+        // 打开说明时读取当前的按键绑定。
         lines.add(helpHeader("gui." + SmartWorkbenchMod.MOD_ID + ".help.group_temp", "显示设置"));
+        if (!ModKeyMappings.TOGGLE_LIST_LAYOUT.isUnbound()) {
+            helpItem(lines, "gui." + SmartWorkbenchMod.MOD_ID + ".help.list_layout_switch",
+                    "%s：切换可合成列表排版样式", fullKeybindText(ModKeyMappings.TOGGLE_LIST_LAYOUT));
+        }
         String digitKey = gestureKeyName(ModKeyMappings.TOGGLE_DIGIT_STYLE);
         if (digitKey != null) {
             helpItem(lines, "gui." + SmartWorkbenchMod.MOD_ID + ".help.digit_switch",

@@ -10,17 +10,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 客户端小偏好：记住上次在「可合成」列表里选中的分类和排序方式。
- * <p>
- * 就存两个词，走不了 Forge 配置那套（那是给整合包作者调参数用的），
- * 直接往 {@code config/smart_workbench-client.txt} 写两行枚举名（第一行分类、第二行排序），
- * 读失败/文件没有就回「全部」「默认」。旧版只有一行的文件也照常认（第二行缺当默认）。
- * 重启游戏也记得住。
+ * 客户端小偏好：记住「可合成」列表的分类、排序和排版。
+ * {@code config/smart_workbench-client.txt} 每项一行，按上述顺序存放。
+ * 旧文件少了哪一行就用那一项的默认值。
  */
 public final class ClientPrefs {
 
     private static CraftCategory cached;
     private static CraftSortMode cachedSort;
+    private static CraftListLayout cachedLayout;
 
     private ClientPrefs() {
     }
@@ -37,6 +35,20 @@ public final class ClientPrefs {
             load();
         }
         return cachedSort;
+    }
+
+    static CraftListLayout lastListLayout() {
+        if (cachedLayout == null) {
+            load();
+        }
+        return cachedLayout;
+    }
+
+    static void saveListLayout(CraftListLayout layout) {
+        if (lastListLayout() != layout) {
+            cachedLayout = layout;
+            flush();
+        }
     }
 
     /** 点分类键时调：立刻落盘，退出游戏也不丢。 */
@@ -60,6 +72,7 @@ public final class ClientPrefs {
     private static void load() {
         cached = CraftCategory.ALL;
         cachedSort = CraftSortMode.DEFAULT;
+        cachedLayout = CraftListLayout.LARGE;
         try {
             List<String> lines = Files.readAllLines(file(), StandardCharsets.UTF_8);
             if (!lines.isEmpty()) {
@@ -74,10 +87,13 @@ public final class ClientPrefs {
             if (lines.size() > 1) {
                 cachedSort = CraftSortMode.parse(lines.get(1).trim());
             }
+            if (lines.size() > 2 && CraftListLayout.COMPACT.name().equalsIgnoreCase(lines.get(2).trim())) {
+                cachedLayout = CraftListLayout.COMPACT;
+            }
         } catch (IOException | RuntimeException ignored) {
-            // 第一次玩、文件还没有，或者被手改坏了：一律回默认值
             cached = CraftCategory.ALL;
             cachedSort = CraftSortMode.DEFAULT;
+            cachedLayout = CraftListLayout.LARGE;
         }
     }
 
@@ -86,9 +102,10 @@ public final class ClientPrefs {
             load();
         }
         try {
-            List<String> lines = new ArrayList<>(2);
+            List<String> lines = new ArrayList<>(3);
             lines.add(cached.name());
             lines.add(cachedSort == null ? CraftSortMode.DEFAULT.name() : cachedSort.name());
+            lines.add(lastListLayout().name());
             ConfigFiles.writeAtomic(file(), lines);
         } catch (IOException | RuntimeException ignored) {
             // 写不进去就算了，最多下次打开回到记忆前的值，不影响玩

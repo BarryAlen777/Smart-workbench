@@ -125,6 +125,14 @@ public final class ModKeyMappings {
             GLFW.GLFW_KEY_F8,
             CATEGORY);
 
+    /** 可合成列表排版切换（默认 F10）。 */
+    public static final KeyMapping TOGGLE_LIST_LAYOUT = new KeyMapping(
+            "key.smart_workbench.toggle_list_layout",
+            KeyConflictContext.GUI,
+            InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_F10,
+            CATEGORY);
+
     /**
      * 接入总览（默认 F12）：<b>不开界面、直接在世界里按</b>——
      * 准星指着哪台智能工作台就查哪台（没指着就退回最后一次打开过的那台），
@@ -153,6 +161,7 @@ public final class ModKeyMappings {
         event.register(QUEUE_TOGGLE);
         event.register(FAVORITE);
         event.register(TOGGLE_DIGIT_STYLE);
+        event.register(TOGGLE_LIST_LAYOUT);
         event.register(CONNECTION_OVERVIEW);
     }
 }

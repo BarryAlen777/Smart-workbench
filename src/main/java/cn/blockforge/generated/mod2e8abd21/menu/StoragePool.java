@@ -98,63 +98,52 @@ public final class StoragePool {
             if (stack.isEmpty()) {
                 continue;
             }
-            long h = stack.getCount();
-            h = h * 31L + stack.getItem().getDescriptionId().hashCode();
-            if (stack.getTag() != null) {
-                h = h * 31L + stack.getTag().hashCode();
-            }
-            hash ^= h;
+            long itemAndCount = ((long) Item.getId(stack.getItem()) << 32) | stack.getCount();
+            hash ^= mix64(itemAndCount) ^ tagFingerprint(stack.getTag());
             hash *= 0x100000001b3L;
         }
         return hash;
     }
 
     /**
-     * 比 {@link #fingerprint()} 更“钝”的指纹：只看有哪些种类（按物品+NBT 聚合）、
-     * 每种封顶 9 个，并且<b>与东西摆在哪个箱子哪个格子完全无关</b>。
-     * <p>
-     * 可合成列表只回答「这份配方能不能做一次」，而一次合成最多用到 9 个同种材料，
-     * 所以按种类聚合后夹到 9，指纹没变就代表列表结果不会变——两种抖动都不再重发整表：
-     * 数量大数来回波动（漏斗抽走几块、农场往里塞几个），以及把同一批东西在箱子之间搬来搬去
-     * （审查报告问题 4／优化第 4 条：旧版按槽位顺序异或，A 搬 B 总量没变指纹照变，
-     * 大仓库里整张可合成表被白白重发）。
-     * <p>
-     * 顺序无关的做法：先聚合成「种类 → 封顶总数」，每种的混合值走 splitmix64 终混，
-     * 再<b>相加</b>（加法可交换，与遍历顺序无关）。同一物品拆成两堆还是一堆、
-     * 摆在哪个格子里，指纹都一样。
+     * 按物品和 NBT 聚合库存指纹，不受箱子位置与堆叠拆分影响。
+     * 直接合成每种材料最多用 9 件，可以封顶；链式数量复核可能消耗更多基础材料，必须保留总量。
      */
-    public long listFingerprint() {
+    public long listFingerprint(boolean verifyChainQuantities) {
+        long countLimit = verifyChainQuantities ? Long.MAX_VALUE : 9L;
         // 聚合只在指纹计算这一小段用；每秒最多一次、每次一遍槽位，开销可以忽略。
-        Map<Item, Map<CompoundTag, Integer>> totals = new HashMap<>();
+        Map<Item, Map<CompoundTag, Long>> totals = new HashMap<>();
         for (int i = 0; i < this.size; i++) {
             ItemStack stack = this.stacks[i];
             if (stack.isEmpty()) {
                 continue;
             }
-            Map<CompoundTag, Integer> byTag =
+            Map<CompoundTag, Long> byTag =
                     totals.computeIfAbsent(stack.getItem(), k -> new HashMap<>());
             CompoundTag tag = stack.getTag();
-            int capped = Math.min(9, byTag.getOrDefault(tag, 0) + Math.min(stack.getCount(), 9));
+            long capped = Math.min(countLimit, byTag.getOrDefault(tag, 0L) + stack.getCount());
             byTag.put(tag, capped);
         }
         long hash = 0x9E3779B97F4A7C15L;
-        for (Map.Entry<Item, Map<CompoundTag, Integer>> byItem : totals.entrySet()) {
-            long itemId = byItem.getKey().getDescriptionId().hashCode();
-            for (Map.Entry<CompoundTag, Integer> byTag : byItem.getValue().entrySet()) {
-                long h = byTag.getValue() + 1L;
-                h = h * 31L + itemId;
-                if (byTag.getKey() != null) {
-                    h = h * 31L + byTag.getKey().hashCode();
-                }
-                // splitmix64 终混：把「某一种数量差 1」这类小差异彻底打散再相加，
-                // 免得相邻种类的小差值在加法里互相抵消。
-                h = (h ^ (h >>> 30)) * 0xbf58476d1ce4e5b9L;
-                h = (h ^ (h >>> 27)) * 0x94d049bb133111ebL;
-                h ^= (h >>> 31);
-                hash += h;
+        for (Map.Entry<Item, Map<CompoundTag, Long>> byItem : totals.entrySet()) {
+            long itemId = Item.getId(byItem.getKey());
+            for (Map.Entry<CompoundTag, Long> byTag : byItem.getValue().entrySet()) {
+                long h = mix64(itemId) ^ byTag.getValue() ^ tagFingerprint(byTag.getKey());
+                // 先打散，再用可交换的加法汇总，避免数量变化在加法中直接抵消。
+                hash += mix64(h);
             }
         }
         return hash;
+    }
+
+    private static long tagFingerprint(CompoundTag tag) {
+        return tag == null ? 0L : mix64(Integer.toUnsignedLong(tag.hashCode()) + 1L);
+    }
+
+    private static long mix64(long value) {
+        value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
+        value = (value ^ (value >>> 27)) * 0x94d049bb133111ebL;
+        return value ^ (value >>> 31);
     }
 
     /** 规划递归配方时使用的只读库存副本，不会触碰真实存储。 */

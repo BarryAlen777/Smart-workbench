@@ -4,6 +4,7 @@ import cn.blockforge.generated.mod2e8abd21.menu.CraftableEntry;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -21,6 +22,12 @@ public final class CraftableSearch {
     private static final int CACHE_LIMIT = 8192;
 
     private static final Map<String, Keys> CACHE = new HashMap<>();
+    private static final Map<String, String> SORT_CACHE = new LinkedHashMap<>(128, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > CACHE_LIMIT;
+        }
+    };
 
     private CraftableSearch() {
     }
@@ -88,11 +95,16 @@ public final class CraftableSearch {
 
     /**
      * 「按名称」排序用的键：和搜索走同一张 {@link PinyinTable}。
-     * 以前排序用 {@code Collator(Locale.CHINA)}、搜索用拼音表，两套读音数据源，
-     * 冷僻字或异读词上会出现「搜得到、但排在这一类外面」的别扭情况；统一成同一份拼音就没有了。
+     * 按实际显示名缓存拼音转换结果。同名物品共用，改名或切换语言后按新名称计算。
      */
     public static String pinyinSortKey(ItemStack stack) {
         String name = stack.getHoverName().getString();
+        synchronized (SORT_CACHE) {
+            return SORT_CACHE.computeIfAbsent(name, CraftableSearch::buildSortKey);
+        }
+    }
+
+    private static String buildSortKey(String name) {
         StringBuilder out = new StringBuilder(name.length() * 4);
         name.codePoints().forEach(codePoint -> {
             // 拼音表按 char 建（BMP 内），超出基本多文种平面的码点直接当普通字符处理
