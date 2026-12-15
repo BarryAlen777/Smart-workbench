@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 客户端小偏好：记住「可合成」列表的分类、排序和排版。
+ * 客户端小偏好：记住「可合成」列表的分类、排序、排版和折叠按钮状态。
  * {@code config/smart_workbench-client.txt} 每项一行，按上述顺序存放。
  * 旧文件少了哪一行就用那一项的默认值。
  */
@@ -19,6 +19,7 @@ public final class ClientPrefs {
     private static CraftCategory cached;
     private static CraftSortMode cachedSort;
     private static CraftListLayout cachedLayout;
+    private static boolean cachedFolding;
 
     private ClientPrefs() {
     }
@@ -51,6 +52,20 @@ public final class ClientPrefs {
         }
     }
 
+    static boolean lastFolding() {
+        if (cached == null) {
+            load();
+        }
+        return cachedFolding;
+    }
+
+    static void saveFolding(boolean folding) {
+        if (lastFolding() != folding) {
+            cachedFolding = folding;
+            flush();
+        }
+    }
+
     /** 点分类键时调：立刻落盘，退出游戏也不丢。 */
     public static void saveCategory(CraftCategory category) {
         if (cached == category) {
@@ -73,6 +88,7 @@ public final class ClientPrefs {
         cached = CraftCategory.ALL;
         cachedSort = CraftSortMode.DEFAULT;
         cachedLayout = CraftListLayout.LARGE;
+        cachedFolding = true;
         try {
             List<String> lines = Files.readAllLines(file(), StandardCharsets.UTF_8);
             if (!lines.isEmpty()) {
@@ -90,10 +106,14 @@ public final class ClientPrefs {
             if (lines.size() > 2 && CraftListLayout.COMPACT.name().equalsIgnoreCase(lines.get(2).trim())) {
                 cachedLayout = CraftListLayout.COMPACT;
             }
+            if (lines.size() > 3) {
+                cachedFolding = !"false".equalsIgnoreCase(lines.get(3).trim());
+            }
         } catch (IOException | RuntimeException ignored) {
             cached = CraftCategory.ALL;
             cachedSort = CraftSortMode.DEFAULT;
             cachedLayout = CraftListLayout.LARGE;
+            cachedFolding = true;
         }
     }
 
@@ -102,10 +122,11 @@ public final class ClientPrefs {
             load();
         }
         try {
-            List<String> lines = new ArrayList<>(3);
+            List<String> lines = new ArrayList<>(4);
             lines.add(cached.name());
             lines.add(cachedSort == null ? CraftSortMode.DEFAULT.name() : cachedSort.name());
             lines.add(lastListLayout().name());
+            lines.add(Boolean.toString(cachedFolding));
             ConfigFiles.writeAtomic(file(), lines);
         } catch (IOException | RuntimeException ignored) {
             // 写不进去就算了，最多下次打开回到记忆前的值，不影响玩

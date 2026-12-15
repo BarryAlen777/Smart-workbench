@@ -29,6 +29,8 @@ public final class DigitStylePref {
     public static final ForgeConfigSpec SPEC;
 
     private static final ForgeConfigSpec.BooleanValue PIXEL_DIGITS;
+    private static final ForgeConfigSpec.BooleanValue ALLOW_CRAFT_LIST_FOLDING;
+    private static volatile boolean allowCraftListFolding = true;
 
     /** 缓存值：{@code null} 表示还没从配置文件里读到过（这时按默认的 0.7 倍字体画）。 */
     private static volatile Boolean cached;
@@ -38,13 +40,14 @@ public final class DigitStylePref {
 
     static {
         ForgeConfigSpec.Builder builder = new ForgeConfigSpec.Builder();
-        builder.comment("智能工作台 客户端外观设置（只影响你自己的画面，不进存档、不进服务器）");
         PIXEL_DIGITS = builder
-                .comment("数量数字用哪一款：",
-                        "false（默认）：原版字体缩到 0.7 倍、八方向九遍描边，笔画清楚、和原版风格一致；",
-                        "true：自绘 3×5 点阵，一格像素就是一格像素、完全不缩放，最锐利，但字形比字体版粗一点。",
-                        "游戏里按「数量数字样式」键（默认 F8）也能切，界面里切完会自动写回这个文件。")
+                .comment("客户端外观配置。默认为原版字体数量数字，true则为点阵数量数字。工作台界面使用F8键位也可以直接切换")
                 .define("pixelCountDigits", false);
+        ALLOW_CRAFT_LIST_FOLDING = builder
+                .comment("是否允许智能工作台的可合成列表折叠同类物品。",
+                        "true（默认）：可在工作台用「折叠」按钮开关，记住上次选择；首次打开默认折叠。",
+                        "false：所有智能工作台都不折叠，也不能从界面开启；改回 true 会恢复原来的选择。")
+                .define("allowCraftListFolding", true);
         SPEC = builder.build();
     }
 
@@ -62,6 +65,10 @@ public final class DigitStylePref {
         }
         ModLoadingContext.get().registerConfig(
                 ModConfig.Type.CLIENT, SPEC, "smart_workbench-client.toml");
+    }
+
+    static boolean allowCraftListFolding() {
+        return allowCraftListFolding;
     }
 
     /** 当前是不是用点阵那一款（默认 false = 0.7 倍字体）。 */
@@ -110,6 +117,7 @@ public final class DigitStylePref {
         }
         loadedConfig = config;
         cached = readSpec(false);
+        allowCraftListFolding = ALLOW_CRAFT_LIST_FOLDING.get();
     }
 
     /** 读配置值；万一此时规格还没加载好（{@code get()} 会抛），退回默认值，不让界面炸。 */

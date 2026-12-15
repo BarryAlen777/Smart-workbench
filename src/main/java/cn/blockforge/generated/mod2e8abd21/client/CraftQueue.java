@@ -227,8 +227,16 @@ public final class CraftQueue {
         for (Entry e : entries) {
             Integer value = done.get(e.id);
             if (value != null && e.done != value) {
+                // 进度前进说明服务端真出手做了一轮（队列每 tick 最多一步、每步回推一条）：
+                // 按「做了一次」记进当前界面的合成账，关界面后并入收藏——
+                // 以前队列闷头做一堆，收藏一次都不记（玩家反馈「做了几次没自动收藏」）。
+                boolean progressed = value > e.done;
                 e.done = value;
                 changed = true;
+                if (progressed && net.minecraft.client.Minecraft.getInstance().screen
+                        instanceof SmartWorkbenchScreen screen) {
+                    screen.noteQueueCraft(e.display);
+                }
             }
         }
         if (changed) {

@@ -81,15 +81,11 @@ public final class ModConfig {
                 .defineInRange("scanRange", 5, 1, 50);
         PLAYER_BACKPACK_RANGE = builder
                 .comment("工作台读取「玩家身上/物品栏里的精妙背包」的范围，按立方体边长算：",
-                        "3 表示 3x3x3（默认，玩家得站在工作台旁边），50 表示 50x50x50。",
-                        "默认只读取「正在使用这台工作台的玩家」自己的背包；",
-                        "想让旁边的其他玩家也被当成料源，见下面的 allowOtherPlayerBackpacks。")
+                        "默认3x3x3，最大50x50x50",
+                        "默认只读取正在使用工作台玩家的背包，如果想读取其他玩家背包，见allowOtherPlayerBackpacks配置")
                 .defineInRange("playerBackpackRange", 3, 1, 50);
         ALLOW_OTHER_PLAYER_BACKPACKS = builder
-                .comment("是否把范围内「其他玩家」身上/物品栏里的精妙背包也当成料源。默认关闭。",
-                        "关闭：只有正在使用这台工作台的玩家自己的背包能取料，多人服里别人站旁边不会被抽东西；",
-                        "打开：范围内其他玩家的精妙背包也会被取用，合成会真的拿走他们的物品。",
-                        "适合朋友一起玩的小服（让队友的背包当共享仓库），公开服请保持关闭。")
+                .comment("是否读取范围内其他玩家身上的精妙背包，默认关闭。启用后，会读取范围内其他玩家的精妙背包，合成会取用他们精妙背包的物品。公共服请保持关闭！")
                 .define("allowOtherPlayerBackpacks", false);
         MAX_STORAGES = builder
                 .comment("自动扫描最多同时接入多少个容器，越界的部分会被忽略。")
@@ -112,10 +108,7 @@ public final class ModConfig {
 
         builder.push("craft");
         VANILLA_CRAFT_REFILL = builder
-                .comment("原版工作台：按住 Shift 连点产物时，材料用完自动从背包主栏补进合成格。",
-                        "true（默认）：补，手感跟「Shift 连点一键合成」一样；",
-                        "false：关掉，回到原版行为（合成格空了得自己再摆）。",
-                        "只作用于原版合成台；智能工作台有自己的自动补齐，不受这一项影响。")
+                .comment("原版工作台合成自动补料开关，合成栏材料耗尽会自动从背包补齐相同材料进行合成。默认开启，只影响原版工作台")
                 .define("vanillaCraftRefill", true);
         AUTO_CRAFT_LIMIT = builder
                 .comment("点一次「自动合成」最多做多少个，默认 64，最大 12318。")
@@ -126,10 +119,7 @@ public final class ModConfig {
                         "true：旧行为，忽略数量框，一直做到材料不够或达到单次上限。")
                 .define("batchUseAllMaterials", false);
         SHOW_CHAIN_CRAFTABLES = builder
-                .comment("右侧可合成列表是否额外显示「链式」项（带「链」角标）：",
-                        "直接材料不齐、但把缺的中间材料沿配方树补做出来后能合成的物品。",
-                        "点这些项会先自动补做中间材料（需要界面上「自动补齐」开着）。",
-                        "超大整合包里如果觉得列表刷新偏慢，可以关掉它回到只显示直接可合成。")
+                .comment("可合成列表是否显示链式合成项，超大整合包如果感觉列表刷新较慢，可以尝试关闭此项")
                 .define("showChainCraftables", true);
         RECURSIVE_MAX_DEPTH = builder
                 .comment("链式合成（自动补齐）最多顺着配方树往下挖多少层。默认 16，最大 64。",
@@ -145,13 +135,13 @@ public final class ModConfig {
                 .comment("一次链式合成最多尝试多少个「规划节点」。默认 200000，最大 20000000。",
                         "深度和步数限住的是「做多少」，这个限住的是「试多少」：",
                         "配方树里备选配方多的时候，回退重试的次数可能远超实际步数。",
-                        "到达上限会停止并提示「链式合成太复杂」；正常玩法用不到调它。")
+                        "到达上限会停止并提示「链式合成太复杂」；一般无需修改。")
                 .defineInRange("recursiveNodeBudget", 200_000, 1_000, 20_000_000);
         RECURSIVE_TIME_BUDGET_MS = builder
                 .comment("一次链式合成计算最多允许跑多少毫秒，超时立即中止。默认 2000，可填 200~60000。",
                         "防卡死的硬性时间闸：超大整合包（上万配方、接了存储网络）里单次规划的成本不可预估，",
                         "光靠节点预算可能刹不住车。超时后中止并提示「链式合成太复杂」，",
-                        "内置服务器最多卡顿这几毫秒，不会整局死住。正常玩法用不到调它。")
+                        "内置服务器最多卡顿这几毫秒，不会整局死住。一般无需修改。")
                 .defineInRange("recursiveTimeBudgetMs", 2000, 200, 60000);
         CHAIN_VERIFY_BUDGET = builder
                 .comment("右侧列表复核「链式项数量到底够不够」时，整轮最多计算多少个节点。",
@@ -163,9 +153,7 @@ public final class ModConfig {
 
         builder.push("gui");
         TRACE_HIGHLIGHT_SECONDS = builder
-                .comment("材料溯源的金框在工作台界面关掉之后，还在世界里亮多少秒。",
-                        "默认 5 秒（原来 10 秒偏久，玩家走开了框还挂在天边），填 0 表示关界面立刻熄灭，最大 60 秒。",
-                        "金框只画到渲染距离边缘：太远的地方的框现在也不再画了。")
+                .comment("关闭工作台后材料溯源金框高亮持续时间，默认5秒，0表示立刻熄灭，最高60 秒")
                 .defineInRange("traceHighlightSeconds", 5, 0, 60);
         builder.pop();
 

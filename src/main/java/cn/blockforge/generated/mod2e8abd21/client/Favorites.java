@@ -21,17 +21,21 @@ import java.util.Map;
  * <p>
  * 两条来路决定一件物品算不算「收藏」（钉在列表最前面）：
  * <ul>
- *   <li><b>自动</b>：点过 {@value #AUTO_PIN_COUNT} 次合成（Shift 直接合成、批量、自动合成都算一次）——
- *       天天做木板火把的人不用学任何新操作，做够次数它自己就钉上去了；</li>
+ *   <li><b>自动</b>：点过 {@value #AUTO_PIN_COUNT} 次合成请求后，关界面时才更新收藏，
+ *       不在连点合成时移动物品；</li>
  *   <li><b>手动</b>：右键那格旁边按 Shift+右键 钉选/取消，想立刻钉住或钉走就用这个。</li>
  * </ul>
  * 存 {@code config/smart_workbench-favorites.txt}（一行一件物品：
  * {@code 物品ID|次数|手动|最后使用时间}），放在全局 config 而不是存档目录——
  * 按用户要求<b>跨存档记住</b>，换个世界打开工作台还是那一排常用。
  * <p>
- * 只在客户端计数：合成请求都是界面上点出去的，点一次记一次；不找服务端要回执，
- * 免得为这点数据改一遍合成协议。偶尔点下去没做成（材料刚好被抽走）会多记一次，
- * 对「常用」的判定无关紧要。
+ * 只在客户端按原有口径统计合成请求，不找服务端要回执。计数和最近使用时间先放在本次
+ * 界面里，关界面时再一起合入收藏账本，避免库存刷新时意外改变收藏或常用排序。
+ * <p>
+ * 计数口径（真出手合成一次记一次，纯浏览和摆料不算）：Shift 点列表直接合成、
+ * 批量合成、自动合成键／「自动」按钮、Alt+点产物格整轮、<b>在产物格上左/右键或
+ * Shift 取出成品</b>（玩家最主流的做法，早期版本漏了），以及队列每做出一轮产物。
+ * 偶尔点了没做成（材料刚好被抽走）会多记一次，对「常用」的判定无关紧要。
  */
 public final class Favorites {
 
@@ -49,9 +53,7 @@ public final class Favorites {
     private static Map<String, Rec> data;
 
     /**
-     * 落盘节流：连点批量合成时每件产物都要记一笔，每次都全文件重写就是在渲染线程上
-     * 反复做文件 IO（几百件就是一次可见的卡顿）。这里改成「记账只置脏，最多一秒真写一次」，
-     * 关界面时再强制补一次（{@link #flush()}），所以最多丢一秒的账。
+     * 手动收藏落盘节流：连续修改时最多一秒写一次，关界面时跟本次的合成账一起补写。
      */
     private static final long SAVE_THROTTLE_MS = 1000L;
     private static boolean saveDirty;
@@ -60,18 +62,56 @@ public final class Favorites {
     private Favorites() {
     }
 
-    /** 点了一次合成：次数 +1、记下使用时间。返回 {@code true} 表示这一下刚好让它「转正」（钉到最前）。 */
-    public static boolean recordUse(ItemStack result) {
-        if (result.isEmpty()) {
-            return false;
+    /** 单次工作台界面的合成记账；显示列表始终使用尚未合入这笔账的收藏数据。 */
+    static final class Session {
+        private final Map<String, Rec> pending = new HashMap<>();
+
+        boolean recordUse(ItemStack result) {
+            return recordUse(result, 1);
         }
-        Rec rec = ensure().computeIfAbsent(key(result.getItem()), k -> new Rec());
-        boolean wasPinned = rec.manual || rec.count >= AUTO_PIN_COUNT;
-        rec.count++;
-        rec.lastUse = System.currentTimeMillis();
-        boolean pinned = rec.manual || rec.count >= AUTO_PIN_COUNT;
-        save();
-        return pinned && !wasPinned;
+
+        /** 记 {@code times} 次（队列每做出一件产物算一次）；空物和负数都不入账。 */
+        boolean recordUse(ItemStack result, int times) {
+            if (result.isEmpty() || times <= 0) {
+                return false;
+            }
+            Rec rec = pending.computeIfAbsent(key(result.getItem()), k -> new Rec());
+            rec.count = addCount(rec.count, times);
+            rec.lastUse = System.currentTimeMillis();
+            return true;
+        }
+
+        int count(Item item) {
+            Rec rec = pending.get(key(item));
+            return addCount(Favorites.count(item), rec == null ? 0 : rec.count);
+        }
+
+        /** 手动取消收藏也清掉本次已攒的次数，不能一关界面又把它收回来。 */
+        boolean toggle(ItemStack result) {
+            boolean pinned = Favorites.toggle(result);
+            if (!pinned && !result.isEmpty()) {
+                pending.remove(key(result.getItem()));
+            }
+            return pinned;
+        }
+
+        void commit() {
+            if (pending.isEmpty()) {
+                return;
+            }
+            Map<String, Rec> records = ensure();
+            pending.forEach((id, uses) -> {
+                Rec rec = records.computeIfAbsent(id, k -> new Rec());
+                rec.count = addCount(rec.count, uses.count);
+                rec.lastUse = Math.max(rec.lastUse, uses.lastUse);
+            });
+            pending.clear();
+            saveDirty = true;
+        }
+    }
+
+    private static int addCount(int count, int extra) {
+        return (int) Math.min(Integer.MAX_VALUE, (long) count + extra);
     }
 
     /**

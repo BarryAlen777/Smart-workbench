@@ -29,6 +29,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -295,8 +296,12 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     private EditBox searchBox;
     /** 批量合成次数输入框：按批量合成键时，默认做 16 次。 */
     private EditBox batchBox;
-    /** 同类折叠开关，默认开（列表里同一种尾段的物品收成一项）。 */
-    private boolean folding = true;
+    /** 玩家上次选择的折叠开关，不受全局禁用或临时搜索影响。 */
+    private boolean folding;
+    /** 上一次构建列表用的实际折叠开关，配置重载后需要重算。 */
+    private boolean displayFolding;
+    /** 本次界面的合成请求，关界面后才影响收藏和常用排序。 */
+    private final Favorites.Session favoriteSession = new Favorites.Session();
     /**
      * 列表排序方式（「排序」按钮循环切换：默认 → 按名称 → 按常用）。
      * 第一次 init 时从 {@link ClientPrefs} 恢复上次的选择，和分类一样跨会话记住。
@@ -507,6 +512,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     public SmartWorkbenchScreen(SmartWorkbenchMenu menu, Inventory playerInventory, Component title) {
         super(menu, playerInventory, title);
         this.listLayout = ClientPrefs.lastListLayout();
+        this.folding = ClientPrefs.lastFolding();
         this.imageWidth = TEXTURE_W;
         this.imageHeight = TEXTURE_H;
         this.titleLabelX = GuiLayout.LABEL_TITLE_X;
@@ -622,15 +628,17 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     /** 搜索词、折叠状态或分类变了才重算列表，平时就用上一帧的结果。 */
     private void ensureDisplay() {
         List<CraftableEntry> source = this.menu.getCraftables();
-        if (!this.displayDirty && source == this.displaySource) {
+        boolean effectiveFolding = this.folding && DigitStylePref.allowCraftListFolding();
+        if (!this.displayDirty && source == this.displaySource && effectiveFolding == this.displayFolding) {
             return;
         }
         this.displaySource = source;
+        this.displayFolding = effectiveFolding;
         this.displayDirty = false;
         this.effectiveCraftables = applyChoices(source);
         String query = this.searchBox == null ? "" : this.searchBox.getValue();
         CraftableListView.View view = CraftableListView.build(this.effectiveCraftables, query,
-                this.folding, this.expandedGroups, this.category, this.sortMode);
+                effectiveFolding, this.expandedGroups, this.category, this.sortMode);
         // 记住的分类在这台工作台眼下没货（刚做完一顿红石、这次箱子里只剩建材）：
         // 列表第一次拿到货时安静地回到「全部」看一眼。偏好文件不动，
         // 那类东西回来之后，下次打开还是回到那一类。
@@ -652,7 +660,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
                 if (fallback != this.category) {
                     this.category = fallback;
                     view = CraftableListView.build(this.effectiveCraftables, query,
-                            this.folding, this.expandedGroups, this.category, this.sortMode);
+                            effectiveFolding, this.expandedGroups, this.category, this.sortMode);
                 }
             }
         }
@@ -717,10 +725,26 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         // 等于白指（用户问题 6）。续命期间到期自然熄灭，重开界面悬停会整批对表。
         // 这句提示不再单独弹字（用户嫌解释太细），功能照旧静默生效。
         TraceHighlights.holdAfterClose(ModConfig.traceHighlightSeconds());
-        // 节流攒下的脏账（收藏计数、队列进度）在窗口还开着时才会顺带落盘，
-        // 关窗这一刻必须补一次，不然最后几秒的账就丢了
+        // 只在界面关掉后合并合成计数，下次打开才会显示新的自动收藏和常用排序。
+        commitFavoriteSession();
+        invalidateTooltip();
         CraftQueue.flushSave();
+    }
+
+    /**
+     * 把本次界面的合成账并进收藏并落盘。{@code removed()} 是正门；
+     * {@code onClose()} 也补一次——commit 后 pending 就清空、flush 只在脏时写，
+     * 连着调没有副作用，等于给「关界面才收藏」上了道双保险。
+     */
+    private void commitFavoriteSession() {
+        this.favoriteSession.commit();
         Favorites.flush();
+    }
+
+    @Override
+    public void onClose() {
+        commitFavoriteSession();
+        super.onClose();
     }
 
     /** 列表按行滚动：最多能往下滚几行。 */
@@ -816,6 +840,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         boolean autoHovered = isPointInAutoButton(mouseX, mouseY);
         boolean refillHovered = isPointInRefillButton(mouseX, mouseY);
         boolean foldHovered = isPointInFoldButton(mouseX, mouseY);
+        boolean foldingAllowed = DigitStylePref.allowCraftListFolding();
         boolean sortHovered = isPointInSortButton(mouseX, mouseY);
         boolean clearHovered = isPointInClearButton(mouseX, mouseY);
         // 滚动条滑块 + 六个功能按钮 + 队列状态条：这一段全是底和高亮文字、
@@ -842,9 +867,10 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
                     autoHovered, this.autoPressed,
                     fitted("gui." + SmartWorkbenchMod.MOD_ID + ".button.auto", "自动"));
             drawButton(graphics, FOLD_BUTTON_X, FOLD_BUTTON_Y, FOLD_BUTTON_W, FOLD_BUTTON_H,
-                    foldHovered, this.foldPressed,
-                    fitted("gui." + SmartWorkbenchMod.MOD_ID + ".button.fold", "折叠"));
-            if (this.folding) {
+                    foldingAllowed && foldHovered, foldingAllowed && this.foldPressed,
+                    fitted("gui." + SmartWorkbenchMod.MOD_ID + ".button.fold", "折叠"),
+                    foldingAllowed ? TEXT_MAIN : TEXT_DIM);
+            if (foldingAllowed && this.folding) {
                 // 按钮本身没有"开/关"字样，用金边表示折叠正开着
                 graphics.renderOutline(this.leftPos + FOLD_BUTTON_X, this.topPos + FOLD_BUTTON_Y,
                         FOLD_BUTTON_W, FOLD_BUTTON_H, SELECT_COLOR);
@@ -964,12 +990,14 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
                             this.sortMode.label().getString()),
                     SORT_BUTTON_X, SORT_BUTTON_Y, SORT_BUTTON_W, SORT_BUTTON_H);
         } else if (this.foldHovered) {
-            hint(graphics, "fold", this.folding, () -> label(this.folding
-                            ? "gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.fold_on"
-                            : "gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.fold_off",
-                    this.folding
-                            ? "同类折叠：开。把同一种东西（比如各种木头的楼梯）收成一项，点它展开；再点这个按钮可关掉。搜索时自动不折叠，命中几样摆几样"
-                            : "同类折叠：关。列表里的每一项都单独显示"),
+            boolean allowed = DigitStylePref.allowCraftListFolding();
+            hint(graphics, "fold", allowed ? (this.folding ? "on" : "off") : "disabled", () -> !allowed
+                    ? label("gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.fold_disabled",
+                            "全局配置已关闭同类折叠。要重新启用，请将 smart_workbench-client.toml 中的 allowCraftListFolding 改为 true")
+                    : label(this.folding ? "gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.fold_on"
+                                         : "gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.fold_off",
+                            this.folding ? "同类折叠：开。点分组展开，搜索时不折叠。下次打开会记住开关状态"
+                                         : "同类折叠：关。物品单独显示。下次打开会记住开关状态"),
                     FOLD_BUTTON_X, FOLD_BUTTON_Y, FOLD_BUTTON_W, FOLD_BUTTON_H);
         } else if (this.clearHovered) {
             hint(graphics, "clear", null, () -> label("gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.clear",
@@ -2094,8 +2122,10 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
                 return true;
             }
             if (isPointInFoldButton(mouseX, mouseY)) {
-                this.foldPressed = true;
-                toggleFolding();
+                if (DigitStylePref.allowCraftListFolding()) {
+                    this.foldPressed = true;
+                    toggleFolding();
+                }
                 return true;
             }
             if (isPointInSortButton(mouseX, mouseY)) {
@@ -2159,6 +2189,33 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
             }
         }
         return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    /**
+     * 点产物格取出成品 = 真出手合成了一次，补进本次合成账。
+     * <p>
+     * 以前只有「Shift 点列表 / 批量 / 自动合成」这几种快捷操作记次数，
+     * 而最主流的做法——点列表摆料、再在产物格上左键/Shift 点一下取走——
+     * 反而一次都不记，做满 5 次也不会自动收藏（玩家反馈）。这里在原版
+     * 槽位点击的必经之路上补账：只认服务端真会「拿走一份成品」的那几下——
+     * 空手取料、手里拿着同款成品续拿、Shift 整叠进背包；拿着别的物品点
+     * 产物格（放不进去）和双击的合并点击（PICKUP_ALL）都不算，不会重复计。
+     */
+    @Override
+    protected void slotClicked(Slot slot, int slotId, int mouseButton, ClickType type) {
+        if (slot != null && slot.index == SmartWorkbenchMenu.SLOT_RESULT && slot.hasItem()) {
+            // 对得上服务端真会「拿走一份成品」的点击：Shift 整叠出手不看手里拿什么；
+            // 普通取件是空手、或手里正拿着同款成品（继续从产物格续到手上）——这两种
+            // 服务端都走 safeTake→onTake，会真消耗一轮材料。手里拿着别的点产物格放不进去，不算。
+            ItemStack carried = this.menu.getCarried();
+            boolean takesOut = type == ClickType.QUICK_MOVE
+                    || (type == ClickType.PICKUP && (carried.isEmpty()
+                    || ItemStack.isSameItemSameTags(carried, slot.getItem())));
+            if (takesOut) {
+                noteCraftUse(slot.getItem());
+            }
+        }
+        super.slotClicked(slot, slotId, mouseButton, type);
     }
 
     /** 客户端冷却：和服务端 acceptAction 的「每 4 tick 一个重操作」保持一致。 */
@@ -2308,12 +2365,10 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         this.displayDirty = true;
     }
 
-    /** 折叠总开关：关掉时把展开状态一并清掉，下次打开回到"全部收起"。 */
+    /** 切换并保存折叠按钮状态；单个分组的展开状态只在本次界面保留。 */
     private void toggleFolding() {
         this.folding = !this.folding;
-        if (!this.folding) {
-            this.expandedGroups.clear();
-        }
+        ClientPrefs.saveFolding(this.folding);
         this.displayDirty = true;
         playClickSound();
     }
@@ -2335,7 +2390,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
 
     /** Shift+右键列表项：收藏/取消「常用收藏」。 */
     private void toggleFavorite(CraftableEntry entry) {
-        boolean nowPinned = Favorites.toggle(entry.result());
+        boolean nowPinned = this.favoriteSession.toggle(entry.result());
         this.displayDirty = true;
         ensureDisplay();
         invalidateTooltip();
@@ -2352,21 +2407,18 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     }
 
     /**
-     * 记一次「出手合成」：给常用收藏计数。刚跨过门槛自动转正时提醒一句。
-     * <p>
-     * 计数口径是<b>点了一次会真正合成的操作</b>（Shift 直接合成、批量、自动合成各算一次点），
-     * 纯浏览、往格子里摆料不算；服务端偶尔拒单会多记一次，对「常用」判断无关紧要。
+     * 暂记一次合成请求，只更新悬停说明，不改收藏状态和列表顺序。
+     * 纯浏览、往格子里摆料不算；保持原有的按请求计数口径。
      */
     private void noteCraftUse(ItemStack result) {
-        invalidateTooltip();
-        if (Favorites.recordUse(result) && this.minecraft != null && this.minecraft.player != null) {
-            this.displayDirty = true;
-            ensureDisplay();
-            this.minecraft.player.displayClientMessage(
-                    labelArgs("gui." + SmartWorkbenchMod.MOD_ID + ".msg.fav_auto_pinned",
-                            "「%s」做过 %s 次了，自动收藏到列表最前面（Shift+右键可取消）",
-                            result.getHoverName().getString(), Favorites.AUTO_PIN_COUNT), true);
+        if (this.favoriteSession.recordUse(result)) {
+            invalidateTooltip();
         }
+    }
+
+    /** 队列每做出一轮产物，由 {@link CraftQueue#applyServerDone} 转到这里记一次。 */
+    void noteQueueCraft(ItemStack result) {
+        noteCraftUse(result);
     }
 
     /**
@@ -2566,6 +2618,8 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         }
         playClickSound();
         ModNetwork.sendToServer(new C2SAutoCraftGridPacket(this.menu.getBenchPos()));
+        // 合成格里摆好的这份配方，服务端会照它做一轮：按产物记一次
+        noteCraftUse(this.menu.getSlot(SmartWorkbenchMenu.SLOT_RESULT).getItem());
     }
 
     /** 按配方 id 在最新的可合成列表里找回选中项：列表被搜索/折叠/刷新后也找得回来。 */
@@ -3023,7 +3077,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     @Override
     protected void renderTooltip(GuiGraphics graphics, int mouseX, int mouseY) {
         // 产物格：先摘掉原版悬停槽位，压住 super 里那份光秃秃的物品提示框，
-        // 等下换成本界面自己拼的（原版内容 + 一行「Ctrl+点击可以批量合成」）。
+        // 等下换成本界面自己拼的（原版内容 + 批量合成和自动合成两行提示）。
         Slot hoveredSlot = this.hoveredSlot;
         boolean overResult = hoveredSlot != null && hoveredSlot.index == SmartWorkbenchMenu.SLOT_RESULT
                 && hoveredSlot.hasItem() && this.menu.getCarried().isEmpty();
@@ -3153,19 +3207,26 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         if (!probe.equals(this.resultTip1Probe)) {
             this.resultTip1Probe = probe;
             this.resultTip1 = labelArgs("gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.result_batch",
-                            "%s+点击：批量合成合成格里这份配方，直到材料用完（自己摆的料也算）", batchKey)
+                            "%s+Click: craft this recipe the number of times entered", batchKey)
                     .withStyle(ChatFormatting.GRAY);
         }
         return this.resultTip1;
     }
 
-    /** 同上第二行：自动合成键的整串描述（修饰键跟着绑定变）。 */
+    /** 同上第二行：默认简写为 Alt+点击，自定义按键显示实际绑定。 */
     private Component resultTipLine2() {
-        String key = fullKeybindText(ModKeyMappings.AUTO_CRAFT);
-        if (!key.equals(this.resultTip2Probe)) {
-            this.resultTip2Probe = key;
-            this.resultTip2 = labelArgs("gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.result_auto",
-                            "%s：自动合成合成格里的这份配方（缺料自动补齐，产物进输出容器）", key)
+        KeyMapping mapping = ModKeyMappings.AUTO_CRAFT;
+        boolean defaultBinding = mapping.getKeyModifier() == KeyModifier.ALT
+                && mapping.getKey().getType() == InputConstants.Type.MOUSE
+                && mapping.getKey().getValue() == GLFW.GLFW_MOUSE_BUTTON_LEFT;
+        String key = defaultBinding ? "" : fullKeybindText(mapping);
+        String probe = defaultBinding + "|" + key;
+        if (!probe.equals(this.resultTip2Probe)) {
+            this.resultTip2Probe = probe;
+            String prefix = "gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.";
+            this.resultTip2 = (defaultBinding
+                    ? label(prefix + "result_auto_default", "Alt+Click: auto-craft this recipe")
+                    : labelArgs(prefix + "result_auto", "%s: auto-craft this recipe", key))
                     .withStyle(ChatFormatting.GOLD);
         }
         return this.resultTip2;
@@ -3281,7 +3342,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
     /** 提示框里的收藏那一行：已收藏说怎么取消，快转正的还差几次，没动过就教一句怎么加。 */
     private Component favoriteLine(CraftableEntry entry) {
         net.minecraft.world.item.Item item = entry.result().getItem();
-        int made = Favorites.count(item);
+        int made = this.favoriteSession.count(item);
         String favKey = gestureKeyName(ModKeyMappings.FAVORITE);
         String how = favKey == null ? "Shift+右键" : favKey + " / Shift+右键";
         if (Favorites.isFavorite(item)) {
@@ -3291,10 +3352,14 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
                     : labelArgs("gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.fav_auto",
                             "常做了 %1$s 次，已收藏（%2$s可取消）", made, how).withStyle(ChatFormatting.GOLD);
         }
+        if (made >= Favorites.AUTO_PIN_COUNT) {
+            return label("gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.fav_pending",
+                    "已达收藏条件，关闭工作台后自动收藏").withStyle(ChatFormatting.GRAY);
+        }
         if (made > 0) {
             return labelArgs("gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.fav_progress",
-                    "做过 %1$s 次，再做 %2$s 次自动收藏（%3$s：立刻收藏）",
-                    made, Math.max(1, Favorites.AUTO_PIN_COUNT - made), how).withStyle(ChatFormatting.GRAY);
+                    "已记 %1$s 次，再做 %2$s 次即可在关界面时自动收藏（%3$s：手动收藏）",
+                    made, Favorites.AUTO_PIN_COUNT - made, how).withStyle(ChatFormatting.GRAY);
         }
         return labelArgs("gui." + SmartWorkbenchMod.MOD_ID + ".tooltip.fav_hint",
                 "%s：添加到收藏", how).withStyle(ChatFormatting.GRAY);
@@ -4362,7 +4427,7 @@ public class SmartWorkbenchScreen extends AbstractContainerScreen<SmartWorkbench
         helpItem(lines, "gui." + SmartWorkbenchMod.MOD_ID + ".help.btn_auto",
                 "自动：自动合成选定物品（金框），可在配置中修改合成数量");
         helpItem(lines, "gui." + SmartWorkbenchMod.MOD_ID + ".help.btn_fold",
-                "折叠：同类物品折叠，可自由展开与合并：搜索配方时不进行折叠");
+                "折叠：同类物品归为一组，开关状态会记住；搜索时不折叠");
         helpItem(lines, "gui." + SmartWorkbenchMod.MOD_ID + ".help.btn_sort",
                 "排序：默认 / 名称 / 常用 循环切换");
         helpItem(lines, "gui." + SmartWorkbenchMod.MOD_ID + ".help.btn_clear",
